@@ -221,7 +221,12 @@ def inspect(path) -> dict:
         if plist is not None and ident[0] in ("RESISTOR_VIRTUAL", "CAPACITOR_VIRTUAL", "INDUCTOR_VIRTUAL", "DC_POWER"):
             params = plist.findall("./parameters/Item")
             value = xmlio.unasc(params[1].get("Value")) if len(params) > 1 else None
-        comps.append({"refdes": name, "part": ident[0], "family": ident[1], "value": value})
+        item = {"refdes": name, "part": ident[0], "family": ident[1], "value": value}
+        sym = c.symbols.get(comp.get("SymCompID") or "")
+        box = symbol_bbox(sym) if sym is not None else None
+        if box:                                      # 近似引脚中心，可直接写进 spec 的 layout
+            item["pos"] = [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)]
+        comps.append(item)
     instruments = {}
     for node in root.iter("CSourceSymbolCollectNode"):
         long_name = xmlio.unasc(node.get("CompLongName") or "")

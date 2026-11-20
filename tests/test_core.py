@@ -87,6 +87,8 @@ def test_netlist_errors():
         netlist.parse("U1 GND=0 VCC=v")           # 引脚名写法缺型号
     with pytest.raises(ValueError):
         netlist.parse("Z1 a b 1k")                # 不支持的元件
+    with pytest.raises(ValueError):
+        netlist.parse("V1 a b")                   # 电源没写参数（会静默生成 0V）
 
 
 def test_strings():
@@ -189,6 +191,8 @@ def test_build_and_check(tmp_path):
     assert report["nets"]["vout"] == ["C1.1", "R1.2", "XSC1.2"]
     info = check.inspect(r["ms14"])
     assert {c["refdes"] for c in info["components"]} == {"V1", "R1", "C1", "XSC1"}
+    r1 = next(c for c in info["components"] if c["refdes"] == "R1")
+    assert r1["value"] == "1k" and abs(r1["pos"][0] - 250) < 9 and abs(r1["pos"][1] - 180) < 9
     assert info["instruments"]["XSC1"]["NI_EWB_TIMEBASE_SCALE_VALUE"] == "0.0005"
 
 

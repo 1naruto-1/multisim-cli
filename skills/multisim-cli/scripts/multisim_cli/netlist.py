@@ -78,6 +78,8 @@ def _logical_lines(text: str):
 def _source(rest: str, refdes: str) -> dict:
     """解析电压/电流源的 DC / AC / SIN / PULSE 部分。"""
     text = rest.strip()
+    if not text:
+        raise ValueError(f"{refdes}: 电源要写明参数，如 `DC 12` / `DC 0 AC 1 SIN(0 1 1k)` / `PULSE(0 5 0 1u 1u 1m 2m)`")
     out = {"type": "dc", "dc": 0.0, "ac": None}
     m = re.search(r"(?i)\bsin\s*\(([^)]*)\)", text)
     if m:
