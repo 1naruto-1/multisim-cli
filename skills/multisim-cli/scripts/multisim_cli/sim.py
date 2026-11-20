@@ -271,8 +271,13 @@ def run(ms14: str, nets: list, op=False, ac=None, tran=None, ac_out=None, ac_in=
         if a["missing"]:
             result.setdefault("warnings", []).append(f"{a['type']} 分析没拿到 {a['missing']}：{a['last_error']}")
         data = {by_output[k]: rows for k, rows in a["data"].items()}
+        need = {"op": 1, "ac": 3}.get(a["type"], 2)
+        empty = [n for n, rows in data.items() if len(rows) < need or not rows[-1]]
+        if empty:
+            result.setdefault("warnings", []).append(f"{a['type']} 分析没返回 {empty} 的数据")
+        data = {n: r for n, r in data.items() if len(r) >= need and r[-1]}
         if a["type"] == "op":
-            result["op"] = {net: rows[1][0] if len(rows) > 1 else rows[0][0] for net, rows in data.items()}
+            result["op"] = {net: rows[-1][0] for net, rows in data.items()}
         elif a["type"] == "ac" and data:
             freq = data[next(iter(data))][0]
             cplx = {net: [complex(r, i) for r, i in zip(rows[1], rows[2])] for net, rows in data.items()}

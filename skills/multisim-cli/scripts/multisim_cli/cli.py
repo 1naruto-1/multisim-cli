@@ -27,7 +27,10 @@ def cmd_parts(a):
         _out({"library": str(lib.path), "added": len(r["added"]), "failed": r["failed"]})
     elif a.action == "list":
         rows = [f"{n}  [{i['family']}]  {' '.join(i['pins'])}" for n, i in lib.search(a.arg or "")]
-        _out({"count": len(rows), "parts": rows})
+        out = {"count": len(rows), "parts": rows}
+        if not lib.index_path.exists():
+            out["hint"] = "元件库还没建：先跑 `parts init` 或 `setup`"
+        _out(out)
     elif a.action == "show":
         key = lib.resolve(a.arg or "")
         if key is None:

@@ -58,7 +58,10 @@ _DEFAULTS = {
 
 def _load() -> dict:
     # utf-8-sig：记事本和 PowerShell 5 写出的文件带 BOM
-    user = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig")) if CONFIG_PATH.exists() else {}
+    try:
+        user = json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig")) if CONFIG_PATH.exists() else {}
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{CONFIG_PATH} 不是合法 JSON：修一下或删掉它（删掉就用默认配置）") from e
     unknown = set(user) - set(_DEFAULTS)
     if unknown:
         raise ValueError(f"{CONFIG_PATH} 里有未知的键 {sorted(unknown)}，可用的键：{sorted(_DEFAULTS)}")

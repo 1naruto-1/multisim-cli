@@ -74,7 +74,8 @@ class Circuit:
         """{网络名: {元件.引脚, ...}}（接地符号不计入）。"""
         out = {}
         for it in self.nodes.values():
-            members = {self.port_label(p.get("CiID")) for p in it[0].find("Ports") if p.get("CiID") in self.ports}
+            ports = it[0].find("Ports")
+            members = {self.port_label(p.get("CiID")) for p in ports or () if p.get("CiID") in self.ports}
             out[xmlio.unasc(it[0].get("LocalName")).lower()] = {m for m in members if not m.startswith("0.")}
         return out
 
@@ -114,7 +115,7 @@ class Circuit:
 def check_file(path, expected: dict | None = None) -> dict:
     root = xmlio.load(path)
     c = Circuit(root)
-    problems = []
+    problems, warnings = [], []
     nets = c.electrical_nets()
     port_net = {m: net for net, members in nets.items() for m in members}
     groups = c.graphic_groups()
@@ -127,6 +128,8 @@ def check_file(path, expected: dict | None = None) -> dict:
         parts_ = [g for g in groups if g & members]
         if net != "0" and len(parts_) > 1:
             problems.append(f"网络 {net} 在图上断成了 {len(parts_)} 段：{[sorted(g) for g in parts_]}")
+        if len(members) == 1:                    # 只接了一个引脚：一般是网络名打错了
+            warnings.append(f"网络 {net} 只有一个连接点 {sorted(members)[0]}")
     if expected:
         for net, want in expected.items():
             have = nets.get(net.lower(), set())
@@ -134,7 +137,6 @@ def check_file(path, expected: dict | None = None) -> dict:
                 problems.append(f"网络 {net} 应连接 {sorted(want)}，文件里是 {sorted(have)}")
 
     # 布局
-    warnings = []
     diagram = next(root.iter("CIITDiagram"), None)
     if diagram is None:
         raise ValueError("文件里没有电路图（CIITDiagram）")

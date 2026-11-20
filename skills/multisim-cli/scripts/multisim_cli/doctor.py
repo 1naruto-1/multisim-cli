@@ -55,7 +55,10 @@ def _capture_deps():
 def _library():
     lib = Path(CONFIG["library_dir"])
     index = lib / "index.json"
-    count = len(json.loads(index.read_text(encoding="utf-8"))) if index.is_file() else 0
+    try:
+        count = len(json.loads(index.read_text(encoding="utf-8"))) if index.is_file() else 0
+    except json.JSONDecodeError:
+        count = 0                                 # 损坏的索引当没建库处理，提示 setup 重建
     struct_ok = (lib / "_struct").is_dir()
     return _item("library", count > 0 and struct_ok, f"{lib}：{count} 种元件" + ("" if struct_ok else "，缺结构模板"),
                  f"{_self_cmd()} setup", "build / sim / parts")

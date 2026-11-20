@@ -194,6 +194,33 @@ def test_build_and_check(tmp_path):
     r1 = next(c for c in info["components"] if c["refdes"] == "R1")
     assert r1["value"] == "1k" and abs(r1["pos"][0] - 250) < 9 and abs(r1["pos"][1] - 180) < 9
     assert info["instruments"]["XSC1"]["NI_EWB_TIMEBASE_SCALE_VALUE"] == "0.0005"
+    # nc1/nc2 是刻意悬空的示波器触发脚，check 以警告形式报出来而不是 problem
+    assert any("nc1" in w for w in report["warnings"])
+
+
+@needs_library
+def test_check_warns_dangling_net(tmp_path):
+    """网络只接了一个引脚（一般是打错了名）→ 警告；显式 dangling 也能过 expected 校验。"""
+    spec = dict(RC, output=str(tmp_path / "rc.ms14"))
+    r = builder.build(spec)
+    report = check.check_file(r["ms14"], r["expected"])
+    assert report["ok"]
+    dangles = [w for w in report["warnings"] if "只有一个连接点" in w]
+    assert len(dangles) == 2 and all(("nc1" in w or "nc2" in w) for w in dangles)
+
+
+def test_library_corrupt_index(tmp_path):
+    (tmp_path / "index.json").write_text("{oops", encoding="utf-8")
+    with pytest.raises(ValueError, match="索引损坏"):
+        parts.Library(tmp_path)
+
+
+def test_cli_parts_list_empty(tmp_path, monkeypatch, capsys):
+    from multisim_cli import cli
+    monkeypatch.setitem(CONFIG, "library_dir", str(tmp_path))
+    cli.main(["parts", "list"])
+    out = __import__("json").loads(capsys.readouterr().out)
+    assert out["count"] == 0 and "parts init" in out["hint"]
 
 
 @needs_library

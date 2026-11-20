@@ -193,7 +193,12 @@ class Library:
     def __init__(self, path: Path | None = None):
         self.path = Path(path or library_dir())
         self.index_path = self.path / "index.json"
-        self.index = json.loads(self.index_path.read_text(encoding="utf-8")) if self.index_path.exists() else {}
+        try:
+            self.index = json.loads(self.index_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self.index = {}
+        except json.JSONDecodeError as e:
+            raise ValueError(f"元件库索引损坏：{self.index_path}，删掉后重跑 `parts init`") from e
         self._lower = {k.lower(): k for k in self.index}
         self._struct_cache = {}                      # 结构模板只要进内存就复用，调用方拿到的是深拷贝
 
@@ -334,7 +339,11 @@ def db_lookup(lib: Library, name: str):
     path = lib.path / "db_index.json"
     if not path.exists():
         build_db_index(lib)
-    index = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        index = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        build_db_index(lib)
+        index = json.loads(path.read_text(encoding="utf-8"))
     hit = index.get(name) or next((v for k, v in index.items() if k.lower() == name.lower()), None)
     if hit is None:
         close = [k for k in index if name.lower() in k.lower()][:15]
