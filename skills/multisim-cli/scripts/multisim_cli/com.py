@@ -20,9 +20,6 @@ class ComError(RuntimeError):
     pass
 
 
-# ---------------------------------------------------------------------------
-# 调用端（任意 Python）
-# ---------------------------------------------------------------------------
 def _multisim_pids() -> set:
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq multisim.exe", "/FO", "CSV", "/NH"],
                          capture_output=True, text=True, errors="ignore").stdout
@@ -66,9 +63,7 @@ def call(job: dict, timeout: float = 300) -> dict:
     return result
 
 
-# ---------------------------------------------------------------------------
-# 执行端（32 位 Python + pywin32）
-# ---------------------------------------------------------------------------
+# ---- 以下是执行端，在 32 位 Python 子进程里按文件路径、-I 隔离模式运行 ----
 def _repair_gen_py():
     """pywin32 的 gen_py 缓存写到一半时会让后续调用全部失败；它只是缓存，坏了就删。"""
     import shutil

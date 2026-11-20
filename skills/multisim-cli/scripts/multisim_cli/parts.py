@@ -186,9 +186,6 @@ def visible_pins(sym):
     return sym.findall("./Objects/Item[@Class='CIITPinSymbolComp']/CIITPinSymbolComp")
 
 
-# ---------------------------------------------------------------------------
-# 模板库
-# ---------------------------------------------------------------------------
 class Library:
     def __init__(self, path: Path | None = None):
         self.path = Path(path or library_dir())
@@ -318,9 +315,7 @@ def init_library(lib: Library) -> dict:
     return harvest_path(samples, lib, label_root=samples)
 
 
-# ---------------------------------------------------------------------------
-# 从 Multisim 数据库取元件：在载体电路里用 COM ReplaceComponent 换成目标元件，再采集
-# ---------------------------------------------------------------------------
+# 从 Multisim 数据库取元件：在载体电路里用 COM ReplaceComponent 换成目标元件，再采集。
 # 载体必须与目标同类，否则 ReplaceComponent 会让进程崩溃：模拟器件用三极管，数字器件用 7404N
 CARRIERS = [("Q1", "Q1 a b c 2N3904"), ("U1", "U1 7404N 1A=a 1Y=b")]
 

@@ -71,9 +71,6 @@ def _node():
     return _item("node_decoder", ok, detail, "npm install -g electronics-workbench-decoder", "parts fetch（可选）")
 
 
-# ---------------------------------------------------------------------------
-# setup：执行 doctor 报告的修复步骤；只往数据目录 HOME 和（加 --capture 时）当前解释器里装东西
-# ---------------------------------------------------------------------------
 def _do(steps, name, argv, **kw):
     r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
     steps.append({"step": name, "command": argv, "ok": r.returncode == 0,
@@ -103,6 +100,8 @@ def _find_uv():
 
 def setup(capture=False) -> dict:
     """本机环境搭建：32 位 Python + pywin32、（--capture）截图依赖、元件库。
+
+    只往数据目录 HOME 和（加 --capture 时）当前解释器里装东西。
 
     全部写进数据目录 HOME 和该目录下的 .venv32，不动系统 Python。
     """

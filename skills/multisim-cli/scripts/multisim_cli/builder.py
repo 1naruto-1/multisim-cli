@@ -55,9 +55,6 @@ BODE_ENUMS = {
 FGEN_WAVES = {"SINE": "0", "TRIANGLE": "1", "SQUARE": "2"}     # 面板按钮顺序
 
 
-# ---------------------------------------------------------------------------
-# 数值与标签
-# ---------------------------------------------------------------------------
 def number(value) -> float:
     """仪器设置里的数值，允许 "500us"、"1V"、"1.59kHz"。"""
     if isinstance(value, (int, float)):
@@ -131,9 +128,6 @@ def apply_value(inst: nl.Instance, comp, kind: str) -> str | None:
     return None
 
 
-# ---------------------------------------------------------------------------
-# 生成
-# ---------------------------------------------------------------------------
 def _find_main(root):
     for diagram in root.iter("CIITDiagram"):
         elements = diagram.find("./Elements")

@@ -18,3 +18,4 @@ claude plugin validate .       # 若装了 Claude Code：校验 .claude-plugin/m
 - 文本文件一律 LF（`.gitattributes` 强制 `eol=lf`），不要依赖 `core.autocrlf`。
 - 改依赖用 `uv add`/`uv remove` 并提交 `uv.lock`；`[tool.uv] exclude-newer = "7 days"` 是刻意保留的发布冷却期，不要删。
 - CI 在 windows/ubuntu/macos × Python 3.10/3.14 上跑同一套测试，代码里不要写平台专属的东西（Windows 专用逻辑限 `capture.py`、`com.py` 执行端、`config.py` 的注册表查找）。
+- 命名、类型和文件边界表达意图；注释只写"为什么"（权衡、变通、外部协议、隐藏不变量），不复述代码本身。不写分节横幅注释：该拆文件就拆文件。

@@ -169,9 +169,6 @@ def route_pins(start, end, obstacles, occupied=None):
     return simplify([a, *route(ea, eb, obstacles, occupied=occupied), b])
 
 
-# ---------------------------------------------------------------------------
-# 树形连接
-# ---------------------------------------------------------------------------
 def _manhattan(p, q):
     return abs(p[0] - q[0]) + abs(p[1] - q[1])
 
