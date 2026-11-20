@@ -191,6 +191,7 @@ def test_build_and_check(tmp_path):
     assert report["nets"]["vout"] == ["C1.1", "R1.2", "XSC1.2"]
     info = check.inspect(r["ms14"])
     assert {c["refdes"] for c in info["components"]} == {"V1", "R1", "C1", "XSC1"}
+    assert len(info["grounds"]) == 3
     r1 = next(c for c in info["components"] if c["refdes"] == "R1")
     assert r1["value"] == "1k" and abs(r1["pos"][0] - 250) < 9 and abs(r1["pos"][1] - 180) < 9
     assert info["instruments"]["XSC1"]["NI_EWB_TIMEBASE_SCALE_VALUE"] == "0.0005"
@@ -221,6 +222,30 @@ def test_cli_parts_list_empty(tmp_path, monkeypatch, capsys):
     cli.main(["parts", "list"])
     out = __import__("json").loads(capsys.readouterr().out)
     assert out["count"] == 0 and "parts init" in out["hint"]
+
+
+def test_models_in():
+    text = ("* amp\nQ1 c b e 2N3904\n.model 2N3904 NPN(IS=1e-14\n+BF=300)\n"
+            ".subckt MYOP 1 2 3\nR1 1 2 1k\n.ends\n.end\n")
+    m = netlist.models_in(text)
+    assert m["2N3904"] == ".model 2N3904 NPN(IS=1e-14 BF=300)"
+    assert m["MYOP"].startswith(".subckt MYOP 1 2 3") and m["MYOP"].endswith(".ends")
+    assert {i.refdes for i in netlist.parse(text)} == {"Q1"}        # .subckt 内部行不当元件
+    with pytest.raises(ValueError, match=".ends"):
+        netlist.models_in(".subckt X 1 2\nR1 1 2 1k\n")
+
+
+@needs_library
+def test_build_model_override(tmp_path):
+    spec = {"output": str(tmp_path / "bjt.ms14"),
+            "netlist": "V1 vcc 0 DC 12\nQ1 vcc b 0 2N3904\nV2 b 0 DC 0.7\n",
+            "layout": {"V1": [100, 200], "V2": [250, 200], "Q1": [400, 200], "GND": [[100, 300], [250, 300], [400, 300]]},
+            "models": {"2N3904": ".model 2N3904 NPN(IS=1e-14 BF=42)"}}
+    r = builder.build(spec)
+    assert not r["warnings"] or all("没被任何元件用到" not in w for w in r["warnings"])
+    root = xmlio.load(r["ms14"])
+    card = next(el for el in root.iter("CiaCString") if ".MODEL" in (el.get("String") or "").upper())
+    assert "BF=42" in xmlio.unasc(card.get("String"))
 
 
 @needs_library

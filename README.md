@@ -9,7 +9,7 @@
 - **自检**：不依赖 Multisim，按导线和结点的图形连接还原网络，与电气网络逐一对比；报告元件重叠、导线穿过元件、交叉数。
 - **仿真取数**：在网络上放电压探针，通过 COM 做直流工作点、交流扫描、瞬态分析，输出谐振峰、-3 dB 频率、相位、峰峰值、周期等；不指定网络时自动测全部，也能把任意 SPICE 文本交给 Multisim 命令行引擎。
 - **真实截图**：打开 Multisim、运行仿真、等波形稳定后截取电路图、仪器面板和整屏；示波器扫描未铺满时自动校准仿真时间重跑。
-- **读已有电路**：`inspect` 读出元件（含位置）、网络和仪器面板设置。
+- **读已有电路**：`inspect` 读出元件（含位置）、接地点、网络和仪器面板设置。
 - **环境自检**：`doctor` 逐项检查本机条件，缺什么给出可直接执行的修复命令，agent 可以自己把环境装好。
 - `.ms14` 编解码纯 Python 实现：解出的 XML 与官方解码器一致，XML 读写对 133 个官方示例逐字节还原。
 
@@ -26,7 +26,7 @@ npx skills add 1naruto-1/multisim-cli
 /plugin install multisim-cli@multisim-cli
 
 # 3. 手动：从 Releases 下载 multisim-cli-<版本>.zip，解压到 skills 目录
-Expand-Archive multisim-cli-0.2.0.zip "$env:USERPROFILE\.agents\skills"
+Expand-Archive multisim-cli-0.3.0.zip "$env:USERPROFILE\.agents\skills"
 ```
 
 装好后跑一次 `python <skill 目录>\scripts\msim.py setup --capture`（或让 agent 自己跑）：自动装 32 位 Python、截图依赖并建元件库，`doctor` 可以随时复查。完整步骤见 [`references/setup.md`](skills/multisim-cli/references/setup.md)。

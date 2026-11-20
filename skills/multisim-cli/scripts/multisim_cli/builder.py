@@ -215,7 +215,7 @@ def apply_instrument(node, ref: str, settings: dict, params: dict):
 
 
 class Builder:
-    def __init__(self, lib: Library, out: Path):
+    def __init__(self, lib: Library, out: Path, models: dict | None = None):
         self.lib, self.out, self.stem = lib, out, out.stem
         self.root = lib.struct("shell.xml")
         for el in self.root.iter():                 # 电路壳是用名为 blank 的文件新建的
@@ -235,8 +235,9 @@ class Builder:
         self.instrument_states, self.refdes_items = [], []
         self.expected = {}                           # {网络: {位号.引脚}}，自检时与文件对比
         self._parts, self._conn_items = {}, {}       # 本次构建的元件模板缓存；符号ID → {连接器ID: 连接器项}
+        self.model_override = {k.lower(): v for k, v in (models or {}).items()}
+        self.model_used = set()
 
-    # -- 网络 --------------------------------------------------------------
     def node(self, net: str):
         if net not in self.nodes:
             item = self.lib.struct("node_v0.xml" if net == "0" else "node_named.xml")
@@ -255,7 +256,6 @@ class Builder:
         nodes.append(ET.Element("Item", {"CiID": node.get("CiID")}))
         node[0].find("Ports").append(ET.Element("Item", {"CiID": port_item.get("CiID")}))
 
-    # -- 元件 --------------------------------------------------------------
     def place(self, refdes, part_name, nets: dict, center, angle=0, inst=None, ground=False):
         """nets: {端口名: 网络}；center: 引脚中心的目标坐标。"""
         part = self._parts.get(part_name)
@@ -277,15 +277,25 @@ class Builder:
             m = model[0]
             m.set("Scope", self.circuit_item.get("CiID"))
             parts = xmlio.unasc(m.get("LocalName")).split("__")
+            card = m.find("Attributes/Item/CiaCString")
             if len(parts) >= 3:
                 key = tuple(parts[:2])
                 self.model_seq[key] = self.model_seq.get(key, 0) + 1
                 new = f"{parts[0]}__{parts[1]}__{self.model_seq[key]}"
                 m.set("LocalName", xmlio.asc(new))
-                card = m.find("Attributes/Item/CiaCString")
                 if card is not None:
                     card.set("String", re.sub(r"(?i)^(&ASC\s*\.(?:SUBCKT|MODEL)\s+)\S+", lambda mm: mm.group(1) + new,
                                               card.get("String", ""), count=1))
+            override = self.model_override.get(parts[0].lower())
+            if override is not None:
+                self.model_used.add(parts[0].lower())
+                if card is None:
+                    self.warnings.append(f"{parts[0]} 没有可写的模型卡片，spec 的 models 覆盖被忽略")
+                else:
+                    name = xmlio.unasc(m.get("LocalName"))
+                    text = re.sub(r"(?i)^\s*\.(subckt|model)\s+\S+",
+                                  lambda mm: f".{mm.group(1)} {name}", override, count=1)
+                    card.set("String", xmlio.asc(text))
 
         kind = refdes[0].upper()
         value_label = apply_value(inst, comp, kind) if inst is not None else None
@@ -362,7 +372,6 @@ class Builder:
                 self.refdes_items.append(info)
         return pins
 
-    # -- 布线 --------------------------------------------------------------
     def _attach_extpin(self, c):
         """在连接点放一个图纸引脚（导线端子），并把元件符号的连接器指向它。"""
         pin_item = self.lib.struct("extpin.xml")
@@ -479,7 +488,6 @@ class Builder:
         for net, items in net_wire_items.items():   # 每个网络一个网络名标签
             self._nodetext(net, items, not net_names)
 
-    # -- 收尾 --------------------------------------------------------------
     def finish(self, instruments: dict, params_of: dict, sim_time, sheet):
         xmlio.clear(self.elements)                   # 电路对象要排在元件、端口、网络之后
         for item in self.comp_items + self.port_items + list(self.nodes.values()):
@@ -563,8 +571,9 @@ def build(spec: dict, lib: Library | None = None) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", out.stem) or out.suffix.lower() != ".ms14":
         raise ValueError("output 必须是 .ms14，文件名只能含英文、数字、下划线、短横线")
     instances = nl.parse(spec["netlist"])
+    models = {**nl.models_in(spec["netlist"]), **{str(k): v for k, v in (spec.get("models") or {}).items()}}
     layout = spec.get("layout") or {}
-    b = Builder(lib, out)
+    b = Builder(lib, out, models=models)
     params_of = {}
     auto = 0
     for inst in instances:
@@ -605,6 +614,9 @@ def build(spec: dict, lib: Library | None = None) -> dict:
         if not isinstance(g, (list, tuple)) or len(g) < 2:
             raise ValueError('layout 的 "GND" 要写成 [[x, y], ...]')
         b.place(f"GND{k}", "GROUND", {"1": "0"}, (float(g[0]), float(g[1])), ground=True)
+    unused = sorted(set(b.model_override) - b.model_used)
+    if unused:
+        b.warnings.append(f"models 里的 {unused} 没被任何元件用到（型号名要和库元件一致）")
 
     colors = {}
     for inst in instances:                           # 示波器 B 通道导线默认蓝色

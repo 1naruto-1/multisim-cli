@@ -181,12 +181,24 @@ def inspect(path) -> dict:
     """读出电路内容：元件（位号、型号、数值）、网络、仪器面板设置。"""
     root = xmlio.load(path)
     c = Circuit(root)
-    comps = []
+    comps, grounds = [], []
     for it in c.comps.values():
         comp = it[0]
         ident = identity(comp)
         name = xmlio.unasc(comp.get("LocalName"))
-        if ident is None or name == "0":
+        if ident is None:
+            continue
+        sym = c.symbols.get(comp.get("SymCompID") or "")
+        box = symbol.bbox(sym) if sym is not None else None
+        pos = [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)] if box else None
+        if name == "0":                              # 接地符号的位号就是 0；layout["GND"] 要的是引脚落点
+            pins = symbol.pin_info(sym) if sym is not None else {}
+            if pins:
+                p = next(iter(pins.values()))
+                grounds.append([round(float(sym[0].get("Transformer-M20") or 0) + p["x"], 1),
+                                round(float(sym[0].get("Transformer-M21") or 0) + p["y"], 1)])
+            elif pos:
+                grounds.append(pos)
             continue
         plist = comp.find(".//CiaParamList")
         value = None
@@ -194,10 +206,8 @@ def inspect(path) -> dict:
             params = plist.findall("./parameters/Item")
             value = xmlio.unasc(params[1].get("Value")) if len(params) > 1 else None
         item = {"refdes": name, "part": ident[0], "family": ident[1], "value": value}
-        sym = c.symbols.get(comp.get("SymCompID") or "")
-        box = symbol.bbox(sym) if sym is not None else None
-        if box:                                      # 近似引脚中心，可直接写进 spec 的 layout
-            item["pos"] = [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)]
+        if pos:                                      # 近似引脚中心，可直接写进 spec 的 layout
+            item["pos"] = pos
         comps.append(item)
     instruments = {}
     for node in root.iter("CSourceSymbolCollectNode"):
@@ -211,5 +221,6 @@ def inspect(path) -> dict:
                 settings[xmlio.unasc(el.get("Key"))] = data.get("Data")
         instruments[long_name.split("#")[0]] = settings
     return {"components": sorted(comps, key=lambda d: _ref_key(d["refdes"])),
+            "grounds": sorted(grounds),
             "nets": {k: sorted(v, key=_ref_key) for k, v in c.electrical_nets().items()},
             "instruments": instruments}

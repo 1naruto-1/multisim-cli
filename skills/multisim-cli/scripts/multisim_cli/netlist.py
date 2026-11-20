@@ -12,6 +12,7 @@
             XBP1 IN+ IN- OUT+ OUT- BODE
             XMM1 + - MULTIMETER
 注释用 * 开头，.end 及其它点命令忽略；+ 开头的行接在上一行后面。
+.model/.subckt 行不进实例列表，由 models_in() 单独收集（build 时覆盖库元件自带的模型卡片）。
 网络名不区分大小写，0 和 gnd 都是地。
 """
 import re
@@ -113,9 +114,38 @@ def _source(rest: str, refdes: str) -> dict:
     return out
 
 
-def parse(text: str) -> list[Instance]:
-    out, seen = [], set()
+def models_in(text: str) -> dict:
+    """网表里内联的 .model/.subckt 定义：{型号名: 卡片文本}。parse() 跳过的点命令在这里捡回来。"""
+    out, subckt = {}, []
     for line in _logical_lines(text):
+        low = line.lower()
+        if subckt:
+            subckt.append(line)
+            if low.startswith(".ends"):
+                out[subckt[0].split()[1]] = "\n".join(subckt)
+                subckt = []
+        elif low.startswith(".subckt"):
+            subckt = [line]
+        elif low.startswith(".model"):
+            fields = line.split(None, 2)
+            if len(fields) < 3:
+                raise ValueError(f"无法识别的 .model 行：{line}")
+            out[fields[1]] = line
+    if subckt:
+        raise ValueError(f".subckt {subckt[0].split()[1] if len(subckt[0].split()) > 1 else ''} 没有 .ends 收尾")
+    return out
+
+
+def parse(text: str) -> list[Instance]:
+    out, seen, in_subckt = [], set(), False
+    for line in _logical_lines(text):
+        low = line.lower()
+        if in_subckt:
+            in_subckt = not low.startswith(".ends")
+            continue
+        if low.startswith(".subckt"):
+            in_subckt = True
+            continue
         if line.startswith("."):
             continue
         tokens = line.split()
