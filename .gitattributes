@@ -1,0 +1,15 @@
+# 文本文件一律 LF 入库、LF 检出，与每台机器的 core.autocrlf 无关；
+# 这样任意机器 clone 出来的工作区字节一致，打包可复现
+*            text=auto eol=lf
+*.bat        text eol=crlf
+*.cmd        text eol=crlf
+
+# 二进制
+*.ms14       binary
+*.png        binary
+*.jpg        binary
+*.jpeg       binary
+*.gif        binary
+*.ico        binary
+*.raw        binary
+*.prz        binary

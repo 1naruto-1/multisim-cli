@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import xmlio
-from .config import CONFIG, SKILL_DIR, library_dir
+from .config import CONFIG, PACKAGE_DIR, library_dir
 
 STRUCT = "_struct"
 # 示波器端口 1/4 是 A 通道 +/-，2/5 是 B 通道，3/6 是外触发；网表写法 A+ B+ A- T+ B- T-
@@ -50,7 +50,7 @@ def _s(value):
 
 
 def _strings(comp):
-    return [[_s(i.get("Value")) for i in c.find("strings")] for c in comp.iter("CiaCollString")]
+    return [[_s(i.get("Value")) for i in c.findall("strings/Item")] for c in comp.iter("CiaCollString")]
 
 
 def identity(comp):
@@ -195,6 +195,7 @@ class Library:
         self.index_path = self.path / "index.json"
         self.index = json.loads(self.index_path.read_text(encoding="utf-8")) if self.index_path.exists() else {}
         self._lower = {k.lower(): k for k in self.index}
+        self._struct_cache = {}                      # 结构模板只要进内存就复用，调用方拿到的是深拷贝
 
     def save_index(self):
         self.path.mkdir(parents=True, exist_ok=True)
@@ -213,7 +214,10 @@ class Library:
 
     def struct(self, name: str) -> ET.Element:
         """结构模板：空白电路壳、导线、外部引脚、结点等。"""
-        return xmlio.parse_text(xmlio.read(self.path / STRUCT / name))
+        tree = self._struct_cache.get(name)
+        if tree is None:
+            self._struct_cache[name] = tree = xmlio.parse_text(xmlio.read(self.path / STRUCT / name))
+        return xmlio.deepcopy(tree)
 
     def add(self, part: ET.Element, force: bool = False) -> bool:
         name = part.get("Name")
@@ -319,7 +323,7 @@ CARRIERS = [("Q1", "Q1 a b c 2N3904"), ("U1", "U1 7404N 1A=a 1Y=b")]
 def build_db_index(lib: Library) -> dict:
     """读主元件库（Jet 数据库），生成 {元件名: [组, 族]}。需要 Node.js 和 electronics-workbench-decoder。"""
     out = lib.path / "db_index.json"
-    r = subprocess.run(["node", str(SKILL_DIR / "tools" / "dbindex.js"), CONFIG["master_db"], str(out),
+    r = subprocess.run(["node", str(PACKAGE_DIR / "dbindex.js"), CONFIG["master_db"], str(out),
                         CONFIG["node_decoder"]], capture_output=True, text=True, timeout=900)
     if r.returncode != 0:
         raise RuntimeError(f"读取主元件库失败：{r.stderr.strip()[-500:]}")

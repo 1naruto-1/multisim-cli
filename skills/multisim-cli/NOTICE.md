@@ -42,4 +42,4 @@ SOFTWARE.
 ## 运行时依赖（不随本仓库分发）
 
 - [electronics-workbench-decoder](https://github.com/cinderblock/electronics-workbench-decoder)（ISC）：仅 `parts fetch` 读取 Multisim 主元件库索引时通过 Node.js 调用。
-- NI Multisim 14：元件模板库由用户本机已授权的 Multisim 示例和数据库在本地生成，存放在 `%LOCALAPPDATA%\multisim-cli\parts`，不包含在本仓库中，也不应再分发。
+- NI Multisim 14：元件模板库由用户本机已授权的 Multisim 示例和数据库在本地生成，存放在数据目录（默认 `%LOCALAPPDATA%\multisim-cli\parts`），不包含在本仓库和 skill 包中，也不应再分发。

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 SUFFIX = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "": 1.0, "m": 1e-3, "u": 1e-6, "µ": 1e-6,
           "n": 1e-9, "p": 1e-12, "f": 1e-15}
-_NUM = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(meg|[tgkmuµnpf]?)", re.I)
+_NUM = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(meg|[tgkmuµnpf]?)[^\d\s]*$", re.I)
 
 # 仪器：网表关键字 → 元件库名称、位置写法的引脚顺序（端口名）
 INSTRUMENTS = {
@@ -32,7 +32,7 @@ NODE_COUNT = {"R": 2, "C": 2, "L": 2, "V": 2, "I": 2, "D": 2, "Q": 3, "J": 3, "M
 
 
 def parse_value(token) -> float:
-    """数值：4.7k、100n、1meg、10mV（单位字母忽略）。
+    """数值：4.7k、100n、1meg、10mV（尾部单位字符忽略，但不能再含数字——0x10、1k2 报错而非静默截断）。
 
     与 Multisim 界面一致区分大小写：M 是兆（1MHz、1MΩ），m 是毫；meg 不分大小写都是兆。
     """

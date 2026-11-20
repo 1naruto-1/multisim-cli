@@ -1,19 +1,46 @@
 [project]
 name = "multisim-cli"
-version = "0.1.0"
+dynamic = ["version"]
 description = "用文字控制 NI Multisim 14：生成电路、预览、仿真取数、真实截图"
+readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "skills/multisim-cli/NOTICE.md"]
 dependencies = []
 
 [project.optional-dependencies]
-capture = ["pywin32", "pillow", "numpy", "scipy"]
+capture = ["pywin32; sys_platform == 'win32'", "pillow", "numpy", "scipy"]
+
+[project.urls]
+Repository = "https://github.com/1naruto-1/multisim-cli"
 
 [project.scripts]
 multisim-cli = "multisim_cli.cli:main"
 
-[build-system]
-requires = ["setuptools>=61"]
-build-backend = "setuptools.build_meta"
+[dependency-groups]
+dev = ["pytest>=8"]
 
-[tool.setuptools]
-packages = ["multisim_cli"]
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+# 包的源码就在 skill 目录里，skill 是唯一的真源；安装只是多一个 multisim-cli 命令。
+# hatchling 的 editable 安装只写一个 .pth，不会在 skill 目录里留下 egg-info
+[tool.hatch.version]
+path = "skills/multisim-cli/scripts/multisim_cli/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["skills/multisim-cli/scripts/multisim_cli"]
+
+[tool.hatch.build.targets.sdist]
+include = ["skills/", "tests/", "tools/", "README.md", "LICENSE"]
+
+[tool.uv]
+# 只用发布满 7 天的版本，新发布的包被投毒时多数在这段时间内被发现、撤下
+exclude-newer = "7 days"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["skills/multisim-cli/scripts"]
+markers = ["multisim: 需要本机 Multisim（官方示例或元件库），没有时自动跳过"]
+addopts = ["--strict-markers"]

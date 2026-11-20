@@ -3,13 +3,22 @@ from pathlib import Path
 
 import pytest
 
-from multisim_cli import builder, check, codec, netlist, xmlio
+from multisim_cli import builder, check, codec, netlist, router, xmlio
 from multisim_cli.config import CONFIG
 from multisim_cli.parts import Library
 
 SAMPLES = Path(CONFIG["samples_dir"])
-needs_samples = pytest.mark.skipif(not SAMPLES.exists(), reason="没有 Multisim 示例")
-needs_library = pytest.mark.skipif(not (Library().path / "index.json").exists(), reason="元件库未建立")
+
+
+def _needs(cond, reason):
+    """需要本机 Multisim 环境：标 multisim 并在缺资源时跳过。"""
+    def deco(f):
+        return pytest.mark.multisim(pytest.mark.skipif(cond, reason=reason)(f))
+    return deco
+
+
+needs_samples = _needs(not SAMPLES.exists(), "没有 Multisim 示例")
+needs_library = _needs(not (Library().path / "index.json").exists(), "元件库未建立")
 
 
 @needs_samples
@@ -32,6 +41,10 @@ def test_xml_roundtrip_all_samples():
 def test_implode_edge_cases():
     for data in (b"", b"a", b"ab", b"abc" * 3000, bytes(range(256)) * 20):
         assert codec.explode(codec.implode(data)) == data
+
+
+def test_encode_multisection():
+    assert codec.decode(codec.encode(b"ab" * 600_000)) == b"ab" * 600_000   # > 900000 会分两段
 
 
 def test_netlist_parse():
@@ -57,11 +70,70 @@ XFG1 a 0 b FGEN WAVE=SQUARE FREQ=2k
     assert netlist.parse_value("1MHz") == 1e6 and netlist.parse_value("2.2M") == 2.2e6
 
 
+def test_parse_value_strict():
+    """数字后面再跟数字是误输入，报错而不是静默截断。"""
+    for bad in ("0x10", "1.2.3", "abc", "1k2"):
+        with pytest.raises(ValueError):
+            netlist.parse_value(bad)
+    assert netlist.parse_value("50%") == 50 and netlist.parse_value(".5") == 0.5
+
+
+def test_netlist_errors():
+    with pytest.raises(ValueError):
+        netlist.parse("R1 a b 1k\nR1 c d 2k")     # 位号重复
+    with pytest.raises(ValueError):
+        netlist.parse("XSC1 a b c")               # 仪器缺结尾关键字
+    with pytest.raises(ValueError):
+        netlist.parse("U1 GND=0 VCC=v")           # 引脚名写法缺型号
+    with pytest.raises(ValueError):
+        netlist.parse("Z1 a b 1k")                # 不支持的元件
+
+
 def test_strings():
     assert xmlio.uni("1kΩ") == "&UNI1k_uc103a9"
     assert xmlio.text("&UNI1_uc100b5F") == "1µF"
     assert xmlio.text(xmlio.uni("示波器输入")) == "示波器输入"
-    assert builder.eng(0.0001) == "100µ" and builder.eng(4700) == "4.7k"
+    assert xmlio.text(xmlio.uni("示波器输入通道一二三四五六")) == "示波器输入通道一二三四五六"   # >9 个分块转义
+    assert builder.eng(0.0001) == "100µ" and builder.eng(4700) == "4.7k" and builder.eng(-4700) == "-4.7k"
+    assert builder.number("500us") == 5e-4 and builder.number("1.59kHz") == 1590 and builder.number("1V") == 1
+
+
+def test_xml_attr_newline():
+    """属性里的换行是 SPICE 模型的一部分：解析成字符引用，写回时还原为原字节。"""
+    text = '<?xml version="1.0" encoding="ASCII"?>\n<root a="1\n2">\n<b t="x"/>\n</root>\n'
+    assert xmlio.to_text(xmlio.parse_text(text)) == text
+
+
+def test_router_helpers():
+    assert router.simplify([(0, 0), (9, 0), (18, 0), (18, 9)]) == [(0, 0), (18, 0), (18, 9)]
+    assert router.simplify([(0, 0), (9, 0), (0, 0)]) == [(0, 0)]              # 折返毛刺
+    rel = router.segment_relation
+    assert rel((0, 0), (9, 0), (4, -9), (4, 9)) == "crossing"
+    assert rel((0, 0), (9, 0), (9, 0), (9, 9)) == "touch"
+    assert rel((0, 0), (9, 0), (3, 0), (6, 0)) == "overlap"
+    assert rel((0, 0), (9, 0), (0, 9), (9, 9)) is None
+
+
+def test_route_island_tree():
+    """三引脚网络连成一棵树：两个引脚直连，第三个经结点接入。"""
+    box = {"refdes": "U1", "x": 40, "y": -9, "width": 40, "height": 40}
+    path = router.route((0, 0), (100, 0), [box])
+    for a, b in zip(path, path[1:]):
+        assert not router.crosses_box(a, b, (40, -9, 80, 31))
+    conns = [{"x": 0, "y": 0, "refdes": "A", "direction": (1, 0)},
+             {"x": 100, "y": 0, "refdes": "B", "direction": (-1, 0)},
+             {"x": 50, "y": 90, "refdes": "C", "direction": (0, -1)}]
+    edges, junctions, fallbacks = router.route_island(conns, [], [], [])
+    assert fallbacks == 0 and len(junctions) == 1
+    ends = {e["a"] for e in edges} | {e["b"] for e in edges}
+    assert {("pin", i) for i in range(3)} <= ends
+
+
+def test_check_geometry():
+    assert check._cross((0, 0), (9, 0), (4, -9), (4, 9))
+    assert not check._cross((0, 0), (9, 0), (9, 0), (9, 9))                   # 端点相碰不算
+    assert check._seg_in_box((0, 0), (20, 0), (5, -5, 15, 5))
+    assert not check._seg_in_box((0, 0), (20, 0), (5, 5, 15, 15))
 
 
 RC = {
@@ -78,6 +150,13 @@ def test_build_and_check(tmp_path):
     r = builder.build(spec)
     report = check.check_file(r["ms14"], r["expected"])
     assert report["ok"], report["problems"]
+    # 每个 junction owner 都要在 ReferencedComponents 里，否则 GUI 拖动元件会留下悬空结点
+    root = xmlio.load(r["ms14"])
+    referenced = {i.get("ID") for refs in root.iter("ReferencedComponents") for i in refs}
+    owners = [i for i in root.iter("Item")
+              if (p := i.find("./CODPinComp")) is not None and p.find("ConnectList") is not None
+              and len(p.find("ConnectList").findall("./Item")) >= 2]
+    assert owners and all(o.get("ID") in referenced for o in owners)
     assert report["nets"]["vout"] == ["C1.1", "R1.2", "XSC1.2"]
     info = check.inspect(r["ms14"])
     assert {c["refdes"] for c in info["components"]} == {"V1", "R1", "C1", "XSC1"}

@@ -4,12 +4,14 @@ Multisim 14 的 COM 服务只能被 32 位进程调用，所以每个任务都�
 连接（自动启动一个隐藏的 Multisim 实例，约 3 秒）→ 干活 → 断开（实例随之退出）。
 个别接口会让进程直接崩溃（ReportNetlist、不兼容的 ReplaceComponent），崩溃时清理残留实例，
 不影响下一次调用。用法：com.call({"op": "image", "ms14": ..., "out": ...})。
+执行端按文件路径运行，不能 import 本包的其他模块。
 """
 import json
 import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 PROG_ID = "MultisimInterface.MultisimApp"
 
@@ -28,12 +30,17 @@ def _multisim_pids() -> set:
 
 
 def call(job: dict, timeout: float = 300) -> dict:
-    from .config import CONFIG, SKILL_DIR
+    from .config import CONFIG
+    python32 = CONFIG["python32"]
+    if not os.path.isfile(python32):
+        raise ComError(f"没有找到 32 位 Python（{python32}），COM 功能不可用；运行 `doctor` 查看安装步骤")
     before = _multisim_pids()
     try:
-        proc = subprocess.run([CONFIG["python32"], "-X", "utf8", "-m", "multisim_cli.com"],
+        # 按文件路径运行本模块的执行端（它只用标准库和 pywin32）；-I 隔离模式不把调用方的 PYTHONPATH、
+        # 用户 site-packages 和脚本目录带进 32 位解释器
+        proc = subprocess.run([python32, "-I", "-X", "utf8", __file__],
                               input=json.dumps(job), capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout, cwd=str(SKILL_DIR))
+                              errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         proc = None
     lines = proc.stdout.strip().splitlines() if proc else []
@@ -43,12 +50,17 @@ def call(job: dict, timeout: float = 300) -> dict:
             result = json.loads(lines[-1])
         except json.JSONDecodeError:
             pass
-    if result is None or result.get("error"):
+    if not isinstance(result, dict) or result.get("error"):
         # 进程异常退出时它启动的 Multisim 不会自己关
         for pid in _multisim_pids() - before:
             subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True)
-        if result is None:
-            detail = "超时" if proc is None else f"进程退出码 {proc.returncode}，{(proc.stderr or '').strip()[-400:]}"
+        if not isinstance(result, dict):
+            if proc is None:
+                detail = "超时"
+            elif result is None:
+                detail = f"进程退出码 {proc.returncode}，{(proc.stderr or '').strip()[-400:]}"
+            else:
+                detail = f"输出无法解析：{str(result)[:200]}"
             raise ComError(f"Multisim COM 任务 {job.get('op')} 失败（{detail}）")
         raise ComError(result["error"])
     return result
@@ -167,10 +179,8 @@ def _spice(app, job):
     deadline = time.time() + float(job.get("timeout", 120))
     while c.SimulationState and time.time() < deadline:
         time.sleep(0.2)
-    text = open(log, encoding="utf-8", errors="replace").read() if os.path.exists(log) else ""
-    from .xmlio import decode_uc
-    text = decode_uc(text)
-    return {"raw": raw if os.path.exists(raw) else None, "log": text[-4000:], "last_error": _clean(c.LastErrorMessage)}
+    text = Path(log).read_text(encoding="utf-8", errors="replace") if os.path.exists(log) else ""
+    return {"raw": raw if os.path.exists(raw) else None, "log": text, "last_error": _clean(c.LastErrorMessage)}
 
 
 def _replace(app, job):

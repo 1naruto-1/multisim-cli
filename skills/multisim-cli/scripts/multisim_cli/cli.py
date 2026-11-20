@@ -19,6 +19,8 @@ def _floats(text, n=None):
 
 def cmd_parts(a):
     from . import parts
+    if a.action in ("harvest", "fetch", "show") and not a.arg:
+        raise SystemExit(f"parts {a.action} 需要一个参数")
     lib = parts.Library()
     if a.action == "init":
         r = parts.init_library(lib)
@@ -113,7 +115,7 @@ def cmd_sim(a):
         tran = (v[0], v[1] if len(v) > 1 else None)
     if not (a.op or ac or tran):
         raise SystemExit("至少选一种分析：--op / --ac / --tran")
-    _out(sim.run(a.ms14, nets, op=a.op, ac=ac, tran=tran, ac_out=a.out, ac_in=getattr(a, "in"),
+    _out(sim.run(a.ms14, nets, op=a.op, ac=ac, tran=tran, ac_out=a.out, ac_in=a.in_,
                  at=_floats(a.at) if a.at else (), csv_dir=a.csv))
 
 
@@ -139,6 +141,22 @@ def cmd_sim_time(a):
     _out({"ms14": a.ms14, "sim_time": parse_value(a.seconds)})
 
 
+def cmd_doctor(a):
+    from . import doctor
+    r = doctor.run()
+    _out(r)
+    if not r["ok"]:
+        sys.exit(2)
+
+
+def cmd_setup(a):
+    from . import doctor
+    r = doctor.setup(capture=a.capture)
+    _out(r)
+    if not r["ok"]:
+        sys.exit(2)
+
+
 def cmd_codec(a):
     from . import codec
     data = Path(a.src).read_bytes()
@@ -149,8 +167,17 @@ def cmd_codec(a):
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
+    from . import __version__
     p = argparse.ArgumentParser(prog="multisim-cli", description="用文字控制 NI Multisim 14：生成电路、预览、仿真取数、真实截图")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("doctor", help="环境自检：Multisim、32 位 Python、截图依赖、元件库；缺什么给出修复命令")
+    s.set_defaults(func=cmd_doctor)
+
+    s = sub.add_parser("setup", help="执行 doctor 报告的修复步骤：32 位 Python、pywin32、元件库（只写数据目录）")
+    s.add_argument("--capture", action="store_true", help="同时给当前 Python 安装截图依赖 pywin32/pillow/numpy/scipy")
+    s.set_defaults(func=cmd_setup)
 
     s = sub.add_parser("parts", help="元件库：init 建库 / list 查找 / show 详情 / harvest 采集 / fetch 从数据库取")
     s.add_argument("action", choices=["init", "list", "show", "harvest", "fetch", "dbindex"])
@@ -184,7 +211,7 @@ def main(argv=None):
     s.add_argument("--op", action="store_true", help="直流工作点")
     s.add_argument("--ac", help="交流扫描：起始,终止[,每十倍频点数]，如 10,100k,100")
     s.add_argument("--out", help="交流：输出网络")
-    s.add_argument("--in", help="交流：输入网络（给出时按 out/in 求传递函数）")
+    s.add_argument("--in", dest="in_", help="交流：输入网络（给出时按 out/in 求传递函数）")
     s.add_argument("--at", help="交流：要读数的频率，逗号分隔")
     s.add_argument("--tran", help="瞬态：时长[,采样率]，如 10m")
     s.add_argument("--csv", help="把数据点写成 CSV 的目录")
@@ -217,7 +244,7 @@ def main(argv=None):
     a = p.parse_args(argv)
     try:
         a.func(a)
-    except (ValueError, KeyError, FileNotFoundError, RuntimeError) as exc:
+    except (ValueError, KeyError, IndexError, OSError, RuntimeError) as exc:
         _out({"error": f"{type(exc).__name__}: {exc}"})
         sys.exit(1)
 

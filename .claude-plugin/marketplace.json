@@ -1,0 +1,19 @@
+{
+  "name": "multisim-cli",
+  "description": "用文字控制 NI Multisim 14：生成电路、预览、仿真取数、真实截图",
+  "owner": {
+    "name": "1naruto-1",
+    "url": "https://github.com/1naruto-1"
+  },
+  "plugins": [
+    {
+      "name": "multisim-cli",
+      "description": "用文字控制本机 NI Multisim 14：生成可编辑的 .ms14 电路、自检连线、仿真取数、截取真实的仪器面板",
+      "source": "./",
+      "strict": false,
+      "skills": ["./skills/multisim-cli"],
+      "category": "engineering",
+      "tags": ["multisim", "circuit", "spice", "simulation", "windows"]
+    }
+  ]
+}

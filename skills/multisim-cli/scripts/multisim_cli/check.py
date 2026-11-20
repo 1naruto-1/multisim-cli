@@ -4,10 +4,16 @@
   （替代 multisim-mcp 里会让 COM 崩溃的 ReportNetlist 校验）。
 - 布局：元件互相重叠、导线穿过元件、不同网络的导线交叉、元件超出图纸。
 """
+import re
 from collections import defaultdict
 
 from . import xmlio
 from .parts import identity
+
+
+def _ref_key(text: str):
+    """R2 < R10、U1.2 < U1.10 的自然排序键。"""
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", text)]
 
 
 def _transform(el, x, y):
@@ -100,7 +106,7 @@ class Circuit:
                     connector_port[conn.get("ID")] = pin_item[0].get("PortID")
         for key, it in self.items.items():
             if it.get("Class") == "CODPinComp":
-                for link in it[0].find("ConnectList"):
+                for link in it[0].findall("ConnectList/Item"):
                     union(key, link.get("ID"))
         for w in self.wires.values():
             union(w[0].get("Connect1"), w[0].get("Connect2"))
@@ -135,7 +141,9 @@ def check_file(path, expected: dict | None = None) -> dict:
 
     # 布局
     warnings = []
-    diagram = next(root.iter("CIITDiagram"))
+    diagram = next(root.iter("CIITDiagram"), None)
+    if diagram is None:
+        raise ValueError("文件里没有电路图（CIITDiagram）")
     width = float(diagram.get("PageWidth", "11")) * 96
     height = float(diagram.get("PageHeight", "8.5")) * 96
     boxes = {}
@@ -180,7 +188,7 @@ def check_file(path, expected: dict | None = None) -> dict:
     if crossings:
         warnings.append(f"不同网络的导线交叉 {crossings} 处")
     return {"ok": not problems, "problems": problems, "warnings": warnings, "crossings": crossings,
-            "nets": {k: sorted(v) for k, v in nets.items()}}
+            "nets": {k: sorted(v, key=_ref_key) for k, v in nets.items()}}
 
 
 def _cross(a, b, p, q):
@@ -231,5 +239,6 @@ def inspect(path) -> dict:
             if data is not None and data.get("Data") not in (None, ""):
                 settings[xmlio.unasc(el.get("Key"))] = data.get("Data")
         instruments[long_name.split("#")[0]] = settings
-    return {"components": sorted(comps, key=lambda d: d["refdes"]), "nets": {k: sorted(v) for k, v in c.electrical_nets().items()},
+    return {"components": sorted(comps, key=lambda d: _ref_key(d["refdes"])),
+            "nets": {k: sorted(v, key=_ref_key) for k, v in c.electrical_nets().items()},
             "instruments": instruments}

@@ -360,6 +360,7 @@ class Builder:
         self.model_seq = {}
         self.instrument_states, self.refdes_items = [], []
         self.expected = {}                           # {网络: {位号.引脚}}，自检时与文件对比
+        self._parts, self._conn_items = {}, {}       # 本次构建的元件模板缓存；符号ID → {连接器ID: 连接器项}
 
     # -- 网络 --------------------------------------------------------------
     def node(self, net: str):
@@ -383,7 +384,9 @@ class Builder:
     # -- 元件 --------------------------------------------------------------
     def place(self, refdes, part_name, nets: dict, center, angle=0, inst=None, ground=False):
         """nets: {端口名: 网络}；center: 引脚中心的目标坐标。"""
-        part = self.lib.load(part_name)
+        part = self._parts.get(part_name)
+        if part is None:
+            part = self._parts[part_name] = self.lib.load(part_name)
         pin_order = self.lib.index[self.lib.resolve(part_name)]["pins"]
         items = [xmlio.deepcopy(i) for i in part.find("Items")]
         xmlio.remap(items, self.ids)
@@ -467,6 +470,8 @@ class Builder:
         self.placements.append({"refdes": refdes, "part": part_name, "center": [center[0], center[1]], "angle": angle,
                                 "box": [box["x"], box["y"], box["width"], box["height"]]})
 
+        self._conn_items[sym_item.get("ID")] = {it.get("ID"): it for it in sym_item.iter("Item")
+                                                if it.get("Class") == "CIITPinConnectorComp"}
         self.objects.append(sym_item)
         self.refs.append(ET.Element("Item", {"ID": sym_item.get("ID"), "Class": "CIITSymbolComp"}))
         self.comp_items.append(comp_item)
@@ -497,13 +502,13 @@ class Builder:
                 p.find("ConnectList/Item").set("ID", c["connector"])
                 self.refs.append(pin_item)
                 c["extpin"] = pin_item.get("ID")
-                for conn_item in c["symbol"].iter("Item"):
-                    if conn_item.get("Class") == "CIITPinConnectorComp" and conn_item.get("ID") == c["connector"]:
-                        clist = conn_item[0].find("ConnectList")
-                        if clist is None:
-                            clist = ET.SubElement(conn_item[0], "ConnectList")
-                        xmlio.clear(clist)       # Class 不能省，否则 Multisim 认不出引脚连到了哪根线
-                        clist.append(ET.Element("Item", {"ID": c["extpin"], "Class": "CODPinComp"}))
+                conn_item = self._conn_items[c["symbol"].get("ID")].get(c["connector"])
+                if conn_item is not None:
+                    clist = conn_item[0].find("ConnectList")
+                    if clist is None:
+                        clist = ET.SubElement(conn_item[0], "ConnectList")
+                    xmlio.clear(clist)       # Class 不能省，否则 Multisim 认不出引脚连到了哪根线
+                    clist.append(ET.Element("Item", {"ID": c["extpin"], "Class": "CODPinComp"}))
         islands, fallbacks = route_all(self.connections, self.boxes, self.labels)
         if fallbacks:
             self.warnings.append(f"{fallbacks} 段导线没找到无障碍路径，用了简单折线，请看预览图调整布局")
@@ -532,6 +537,8 @@ class Builder:
                     owner.find("ConnectList").append(ET.Element("Item", {"ID": member_item.get("ID"), "Class": "CODPinComp"}))
                     members[k].append(member_item.get("ID"))
                 self.objects.append(owner_item)
+                # owner 也要进 ReferencedComponents：否则 GUI 里拖动元件后结点会悬空（上游 v1.3.1 同修复）
+                self.refs.append(ET.Element("Item", {"ID": owner_item.get("ID"), "Class": "CODPinComp"}))
 
             def endpoint(end):
                 kind, idx = end
@@ -604,6 +611,8 @@ class Builder:
             for item in self.refdes_items:
                 mapping.append(item)
         data = xmlio.find_tag(self.root, "InstrumentsData")
+        if data is None:
+            raise ValueError("电路壳缺少 InstrumentsData（元件库结构模板不完整）")
         for ref, state in self.instrument_states:
             apply_instrument(state, ref, instruments.get(ref, {}), params_of.get(ref, {}))
             data.append(state)
@@ -685,7 +694,11 @@ def build(spec: dict, lib: Library | None = None) -> dict:
             if len(inst.nets) > len(pins):
                 raise ValueError(f"{inst.refdes}: {key} 只有 {len(pins)} 个引脚 {pins}，网表给了 {len(inst.nets)} 个节点")
             nets = dict(zip(pins, inst.nets))
-        pos = _layout_key(layout, inst.refdes) or _layout_key(layout, refdes)
+        pos = _layout_key(layout, inst.refdes)
+        if pos is None:
+            pos = _layout_key(layout, refdes)
+        if pos is not None and not (isinstance(pos, (list, tuple)) and 2 <= len(pos) <= 3):
+            raise ValueError(f"{inst.refdes}: layout 坐标要写成 [x, y] 或 [x, y, 角度]")
         if pos is None:                              # 没给坐标的元件按网格排开
             pos = [150 + (auto % 5) * 180, 150 + (auto // 5) * 180]
             auto += 1
@@ -697,6 +710,8 @@ def build(spec: dict, lib: Library | None = None) -> dict:
     if grounded and not grounds:
         raise ValueError("电路接了地（节点 0），layout 里要给接地符号位置 \"GND\": [[x, y], ...]")
     for k, g in enumerate(grounds, start=1):
+        if not isinstance(g, (list, tuple)) or len(g) < 2:
+            raise ValueError('layout 的 "GND" 要写成 [[x, y], ...]')
         b.place(f"GND{k}", "GROUND", {"1": "0"}, (float(g[0]), float(g[1])), ground=True)
 
     colors = {}

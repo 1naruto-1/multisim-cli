@@ -282,6 +282,8 @@ def run_once(ms14: Path, out: Path, wait: float, timeout: float):
             coverage = scope_coverage(img)
             result.setdefault("scope_coverage", {})[name] = round(coverage, 2)
             worst = min(worst, coverage)
+    send_key(main, win32con.VK_F7)              # rescale la vue juste avant de figer le circuit
+    time.sleep(0.8)
     view = drawing_area(main, grab(main))
     crop_ink(view).save(out / f"{stem}_circuit.png")
     result["images"]["circuit"] = str(out / f"{stem}_circuit.png")
@@ -300,7 +302,10 @@ def run_once(ms14: Path, out: Path, wait: float, timeout: float):
 def sweep_info(ms14: Path):
     """从文件里读交互式仿真结束时间和示波器一屏时长。"""
     root = xmlio.load(ms14)
-    state = next(root.iter("CIITDiagram")).get("SimState") or ""
+    diagram = next(root.iter("CIITDiagram"), None)
+    if diagram is None:
+        raise ValueError("文件里没有电路图")
+    state = diagram.get("SimState") or ""
     _, _, tail = state.partition("DEFAULT_INST_SETTINGS")
     m = re.search(r"TSTOP:double\{([^}]*)\}", tail)
     sim_time = float(m.group(1)) if m else None

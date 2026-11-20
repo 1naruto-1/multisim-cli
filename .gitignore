@@ -1,6 +1,34 @@
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
 *.egg-info/
+.eggs/
+build/
+dist/
+*.whl
+
+# 测试与工具缓存
 .pytest_cache/
-# 本机路径覆盖，不入库
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# 虚拟环境
+.venv/
+.venv*/
+venv/
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# 生成的电路文件
+*.ms14
+
+# 本机路径覆盖
 config.json

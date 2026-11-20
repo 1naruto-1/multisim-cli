@@ -1,17 +1,21 @@
 ---
 name: multisim-cli
 description: 用文字控制本机 NI Multisim 14 的命令行工具：按网表和坐标生成可编辑的 .ms14 电路（自动布线、元件旋转、仪器面板预设），导出预览图并自检连线，用 Multisim 自己的仿真引擎取直流工作点/交流扫描/瞬态数值，打开 Multisim 截取真实的示波器、波特图仪面板和电路截图，从 Multisim 数据库取任意元件（555、74 系列、各型号运放三极管），读出已有 .ms14 的元件和网络。只要任务涉及 Multisim、.ms14 文件、电路仿真截图、仿真数据、示波器/波特图仪画面、在 Multisim 里画电路或验证电路，都应使用本 skill（它取代了 multisim-mcp），即使用户没提工具名。
+license: MIT
+compatibility: Windows + NI Multisim 14.x（已授权）；Python 3.10+；COM 调用需要 32 位 Python + pywin32；截图另需 Pillow/numpy/scipy；parts fetch 需 Node.js + electronics-workbench-decoder
 ---
 
 # multisim-cli
 
-在本机控制 Multisim 14.0 的命令行工具，Python 包和本说明都在这个目录里。任何目录下都用下面的方式调用，结果都是 JSON：
+在本机控制 Multisim 14 的命令行工具。代码随本 skill 一起分发，不用 pip 安装；在任何目录下用本 skill 目录里的入口脚本调用，结果都是 JSON：
 
 ```
-python -m multisim_cli <命令> ...
+python <本 skill 目录>/scripts/msim.py <命令> ...
 ```
 
-（Python 的 Scripts 目录在 PATH 里时，也可以直接写 `multisim-cli <命令>`。）
+下文的 `msim` 都指这条命令（用户 pip 安装过时也可以直接写 `multisim-cli <命令>`）。
+
+**第一次用、或任何命令报环境错误时，先跑 `msim doctor`**：逐项检查 Multisim、32 位 Python、截图依赖、元件库，缺什么看各项的 `fix`。绝大多数问题征得用户同意后跑 `msim setup`（截图依赖加 `--capture`）就能修好——它只往数据目录里装东西，不动系统 Python；装完再跑一次 `doctor` 确认。细节和路径配置见 `references/setup.md`。
 
 ## 硬性原则
 
@@ -24,6 +28,7 @@ python -m multisim_cli <命令> ...
 
 | 命令 | 作用 |
 |---|---|
+| `doctor` | 环境自检，`ok` 为 false 时看各项的 `fix` |
 | `parts list [关键词]` | 查元件库（名称、族、引脚顺序） |
 | `parts show <型号>` | 引脚顺序、隐藏电源脚、0° 时各引脚相对位置和引出方向（规划布局用） |
 | `parts fetch <型号>` | 库里没有时从 Multisim 数据库取（几秒钟），如 `LM555CN`、`74LS00N`、`UA741CD` |
@@ -54,4 +59,4 @@ python -m multisim_cli <命令> ...
 - 布线是自动的，复杂电路仍可能绕线，靠调整坐标解决；`check` 的交叉数可作为调整目标。
 - `parts fetch` 需要 Node.js 和 `electronics-workbench-decoder`（读数据库索引，首次约 10 秒）；COM 替换偶尔失败时，请用户在 Multisim 里放一个该元件、保存，再 `parts harvest`。
 
-元件库机制和本机路径见 `references/parts.md`。
+元件库机制见 `references/parts.md`；安装、数据目录和 `config.json` 见 `references/setup.md`。

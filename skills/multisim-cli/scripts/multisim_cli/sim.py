@@ -19,12 +19,19 @@ from .parts import Library, identity
 # 探针
 # ---------------------------------------------------------------------------
 def _blocked(point, paths):
+    """True 若该点在外网络导线上，或贴近到会被 Multisim 吸附的平行导线段。
+
+    Multisim 重开文件时能把空隙 ≤8 的平行外网络导线吸到内部探针上（上游 ecf79141 同修复）。
+    """
     px, py = point
     for path in paths:
         for (sx, sy), (ex, ey) in zip(path, path[1:]):
-            if abs((px - sx) * (ey - sy) - (py - sy) * (ex - sx)) > 1e-6:
-                continue
-            if min(sx, ex) - 1e-6 <= px <= max(sx, ex) + 1e-6 and min(sy, ey) - 1e-6 <= py <= max(sy, ey) + 1e-6:
+            if abs((px - sx) * (ey - sy) - (py - sy) * (ex - sx)) <= 1e-6:
+                if min(sx, ex) - 1e-6 <= px <= max(sx, ex) + 1e-6 and min(sy, ey) - 1e-6 <= py <= max(sy, ey) + 1e-6:
+                    return True
+            if sx == ex and min(sy, ey) - 1e-6 <= py <= max(sy, ey) + 1e-6 and abs(px - sx) <= 8.0:
+                return True
+            if sy == ey and min(sx, ex) - 1e-6 <= px <= max(sx, ex) + 1e-6 and abs(py - sy) <= 8.0:
                 return True
     return False
 
@@ -33,15 +40,21 @@ def _probe_point(paths, others, pins):
     """探针放在元件引脚处的导线端点上。
 
     Multisim 14 会丢掉放在结点、仪器端子上的探针，也会丢掉放在接电容/电感导线中段的探针。
+    没有端点可用时只取最长的内部段——较短的替代段仍可能被吸过空隙（上游 6ef6cddf 同修复）。
     """
     ends = [q for p in paths for q in (p[0], p[-1]) if q in pins and not _blocked(q, others)]
     if ends:
         return max(ends, key=lambda q: (q[0], -q[1]))
+    cands = []
     for path in paths:                           # 没有合适的引脚端点时退而求其次
         for a, b in zip(path, path[1:]):
-            mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
-            if abs(a[0] - b[0]) + abs(a[1] - b[1]) >= 24 and not _blocked(mid, others):
-                return mid
+            length = abs(a[0] - b[0]) + abs(a[1] - b[1])
+            if length >= 24:
+                cands.append((length, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+    if cands:
+        longest = max(cands)
+        if not _blocked(longest[1:], others):
+            return longest[1:]
     return None
 
 
@@ -80,8 +93,10 @@ def net_wires(root):
 def add_probes(root, nets, lib: Library, ms14_path: str) -> dict:
     """在指定网络上放电压探针，返回 {网络: 输出变量名}。"""
     wires, pins = net_wires(root)
-    diagram = next(d for d in root.iter("CIITDiagram") if d.find("./Elements") is not None
-                   and any(c.get("Class") == "CiCircuit" for c in d.find("./Elements")))
+    diagram = next((d for d in root.iter("CIITDiagram") if d.find("./Elements") is not None
+                    and any(c.get("Class") == "CiCircuit" for c in d.find("./Elements"))), None)
+    if diagram is None:
+        raise ValueError("文件里没有电路图，无法放探针")
     composite = diagram.find("./Components/CODComposite")
     elements = diagram.find("./Elements")
     circuit_item = next(c for c in elements if c.get("Class") == "CiCircuit")
@@ -286,6 +301,7 @@ def spice(netlist_text: str, commands: list) -> dict:
     if " " in str(work):
         raise ValueError("work_dir 不能含空格（Multisim 命令行引擎的限制）")
     res = com.call({"op": "spice", "netlist": netlist_text, "commands": commands, "work": str(work)})
+    res["log"] = xmlio.decode_uc(res["log"])[-4000:]
     if res.get("raw"):
         res["vectors"] = read_raw(res["raw"])
     return res
@@ -294,7 +310,10 @@ def spice(netlist_text: str, commands: list) -> dict:
 def read_raw(path) -> dict:
     """读 ASCII SPICE raw 文件：{变量名: [值...]}，复数值返回 complex。"""
     lines = Path(path).read_text(encoding="utf-8", errors="ignore").splitlines()
-    i = next(k for k, line in enumerate(lines) if line.startswith("Variables:")) + 1
+    try:
+        i = next(k for k, line in enumerate(lines) if line.startswith("Variables:")) + 1
+    except StopIteration:
+        raise ValueError(f"{path} 里没有 Variables 段（不是 ASCII 格式的 SPICE raw 文件）")
     names = []
     while not lines[i].startswith("Values:"):
         names.append(lines[i].split("\t")[-1].split()[0] if "\t" in lines[i] else lines[i].split()[1])
