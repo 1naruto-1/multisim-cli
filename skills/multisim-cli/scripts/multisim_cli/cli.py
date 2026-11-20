@@ -35,8 +35,9 @@ def cmd_parts(a):
         key = lib.resolve(a.arg or "")
         if key is None:
             raise ValueError(f"元件库里没有 {a.arg!r}（可试 `parts fetch {a.arg}`）")
-        pin_xy, body = _pin_xy(lib, key)
-        _out({"name": key, **lib.index[key], "pin_xy": pin_xy, "body": body})
+        part = lib.load(key)
+        pin_xy, body = _pin_xy(part, lib.index[key]["pins"])
+        _out({"name": key, **parts.describe(part), "pin_xy": pin_xy, "body": body})
     elif a.action == "harvest":
         r = parts.harvest_path(Path(a.arg), lib, force=a.force)
         _out(r)
@@ -46,14 +47,13 @@ def cmd_parts(a):
         _out(parts.build_db_index(lib))
 
 
-def _pin_xy(lib, key):
+def _pin_xy(part, pins):
     """0° 放置时各引脚相对引脚中心的坐标、引出方向，以及符号本体范围，规划布局用。"""
     from . import parts, symbol, xmlio
-    part = lib.load(key)
     items = part.find("Items")
     sym = items.find("Item[@Class='CIITSymbolComp']")
     ports = [i for i in items if i.get("Class") == "CiPort"]
-    symbol.rotate(sym, symbol.base_angle(sym, ports, lib.index[key]["pins"]))
+    symbol.rotate(sym, symbol.base_angle(sym, ports, pins))
     pins = symbol.pin_info(sym)
     if not pins:
         return {}, ""
@@ -61,7 +61,7 @@ def _pin_xy(lib, key):
     xs, ys = [p["x"] for p in pins.values()], [p["y"] for p in pins.values()]
     cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
     words = {(-1, 0): "向左", (1, 0): "向右", (0, -1): "向上", (0, 1): "向下"}
-    meaning = parts.INSTRUMENT_PIN_NAMES.get(key, {})
+    meaning = parts.INSTRUMENT_PIN_NAMES.get(part.get("Name"), {})
     pin_xy = {}
     for pid, p in pins.items():
         name = name_of.get(pid, pid)

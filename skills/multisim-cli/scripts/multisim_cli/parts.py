@@ -255,9 +255,12 @@ def describe(part: ET.Element) -> dict:
         visible.sort(key=lambda n: order.index(n) if order and n in order else (int(n) if n.isdigit() else 999))
     colls = _strings(comp)
     prefix = re.sub(r"%d.*", "", (colls[1][4] if len(colls) > 1 and len(colls[1]) > 4 else "")) or "U"
+    model_item = items.find("Item[@Class='CiModel']/CiModel")
+    model = _s(model_item.get("LocalName")).split("__")[0] if model_item is not None else None
     return {
         "family": part.get("Family"),
         "kind": part.get("Kind"),
+        "model": model,
         "prefix": prefix,
         "pins": visible if part.get("Kind") == "instrument" else spice_pin_order(template, visible),
         "hidden_pins": {h.get("Name"): h.get("Net") for h in part.findall("HiddenPin")},
