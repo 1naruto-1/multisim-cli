@@ -65,15 +65,17 @@ def grab(hwnd: int) -> Image.Image:
     mem = src.CreateCompatibleDC()
     bmp = win32ui.CreateBitmap()
     bmp.CreateCompatibleBitmap(src, w, h)
-    mem.SelectObject(bmp)
-    user32.PrintWindow(hwnd, mem.GetSafeHdc(), 2)     # PW_RENDERFULLCONTENT：被遮挡也能完整渲染
-    info = bmp.GetInfo()
-    img = Image.frombuffer("RGB", (info["bmWidth"], info["bmHeight"]), bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1)
-    win32gui.DeleteObject(bmp.GetHandle())
-    mem.DeleteDC()
-    src.DeleteDC()
-    win32gui.ReleaseDC(hwnd, hdc)
-    return img.copy()
+    try:
+        mem.SelectObject(bmp)
+        user32.PrintWindow(hwnd, mem.GetSafeHdc(), 2)     # PW_RENDERFULLCONTENT：被遮挡也能完整渲染
+        info = bmp.GetInfo()
+        return Image.frombuffer("RGB", (info["bmWidth"], info["bmHeight"]),
+                                bmp.GetBitmapBits(True), "raw", "BGRX", 0, 1).copy()
+    finally:
+        win32gui.DeleteObject(bmp.GetHandle())
+        mem.DeleteDC()
+        src.DeleteDC()
+        win32gui.ReleaseDC(hwnd, hdc)
 
 
 def bring_to_front(hwnd: int) -> bool:
@@ -289,7 +291,7 @@ def run_once(ms14: Path, out: Path, wait: float, timeout: float):
             coverage = scope_coverage(img)
             result.setdefault("scope_coverage", {})[name] = round(coverage, 2)
             worst = min(worst, coverage)
-    send_key(main, win32con.VK_F7)              # rescale la vue juste avant de figer le circuit
+    send_key(main, win32con.VK_F7)              # 截电路图前再缩放到整页（F7 是"缩放至整图"）
     time.sleep(0.8)
     view = drawing_area(main, grab(main))
     crop_ink(view).save(out / f"{stem}_circuit.png")
