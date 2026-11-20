@@ -3,7 +3,7 @@
 用系统 Python 运行（需要 pywin32、Pillow、numpy、scipy）。仪器面板是否弹出、档位、
 仿真结束时间都由 builder 写进 .ms14。截图期间 Multisim 窗口会被切到前台，不要动鼠标键盘。
 输出：
-    <stem>_circuit.png      电路图（裁掉空白）
+    <stem>_circuit.png      完整电路图（Multisim ExportImage；COM 不可用时退回窗口截取）
     <stem>_<仪器名>.png     每个仪器面板，例如 rc_XSC1.png
     <stem>_screen.png       面板叠在电路窗口上的整屏截图
 """
@@ -103,6 +103,18 @@ def send_key(hwnd: int, vk: int):
     win32api.PostMessage(hwnd, win32con.WM_KEYDOWN, vk, 0)
     time.sleep(0.05)
     win32api.PostMessage(hwnd, win32con.WM_KEYUP, vk, 0xC0000000)
+
+
+def zoom_fit(main: int):
+    """缩放到整页。缩放快捷键要投递给图纸视图窗口（AfxFrameOrView*）：投给主窗口不触发。"""
+    views = []
+
+    def cb(h, _):
+        if win32gui.IsWindowVisible(h) and win32gui.GetClassName(h).startswith("AfxFrameOrView"):
+            views.append(h)
+    win32gui.EnumChildWindows(main, cb, None)
+    for h in views or [main]:
+        send_key(h, win32con.VK_F8)
 
 
 def panels(pid: int, main: int):
@@ -246,7 +258,7 @@ def open_design(ms14: Path):
         time.sleep(3)
     win32gui.ShowWindow(main, win32con.SW_MAXIMIZE)
     time.sleep(1)
-    send_key(main, win32con.VK_F7)                    # 缩放到整张图纸
+    zoom_fit(main)
     time.sleep(1)
     return main, pid, launched
 
@@ -291,13 +303,30 @@ def run_once(ms14: Path, out: Path, wait: float, timeout: float):
             coverage = scope_coverage(img)
             result.setdefault("scope_coverage", {})[name] = round(coverage, 2)
             worst = min(worst, coverage)
-    send_key(main, win32con.VK_F7)              # 截电路图前再缩放到整页（F7 是"缩放至整图"）
-    time.sleep(0.8)
-    view = drawing_area(main, grab(main))
-    crop_ink(view).save(out / f"{stem}_circuit.png")
-    result["images"]["circuit"] = str(out / f"{stem}_circuit.png")
+    # 电路图：优先 Multisim 自己的 ExportImage（完整导出，不受窗口缩放/遮挡影响）；
+    # COM 用不了才退回窗口截取（先藏面板，否则面板底下的电路抓不到）
+    view = None
+    try:
+        from . import com
+        com.call({"op": "image", "ms14": str(ms14), "out": str(out / f"{stem}_circuit.png")})
+        result["images"]["circuit"] = str(out / f"{stem}_circuit.png")
+    except RuntimeError as e:
+        result["warnings"].append(f"ExportImage 导出电路图失败：{e}；退回窗口截取")
+        hidden = [h for h, _ in panels(pid, main)]
+        for hwnd in hidden:
+            win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+        zoom_fit(main)
+        time.sleep(0.8)
+        view = drawing_area(main, grab(main))
+        crop_ink(view).save(out / f"{stem}_circuit.png")
+        result["images"]["circuit"] = str(out / f"{stem}_circuit.png")
+        for hwnd in hidden:
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        time.sleep(0.5)
     # 整屏截图：Multisim 切到前台后抓屏，面板按真实位置叠在电路窗口上
     if bring_to_front(main):
+        if view is None:
+            view = drawing_area(main, grab(main))
         arrange_panels(main, pid, view)
         time.sleep(0.8)
         l, t, r, b = win32gui.GetWindowRect(main)
