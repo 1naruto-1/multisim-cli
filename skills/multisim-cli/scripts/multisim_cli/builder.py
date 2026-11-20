@@ -565,6 +565,19 @@ def _layout_key(layout: dict, refdes: str):
     return None
 
 
+def _footprint(lib: Library, key: str):
+    """自动布局用的本地尺寸：(宽, 高, 引脚中心相对外接中心的偏移)。符号模板平移已归零。"""
+    part = lib.load(key)
+    sym = next(i for i in part.find("Items") if i.get("Class") == "CIITSymbolComp")
+    box = symbol.bbox(sym) or (0, 0, 60, 60)
+    pins = symbol.pin_info(sym)
+    px = py = 0.0
+    if pins:
+        px = (min(p["x"] for p in pins.values()) + max(p["x"] for p in pins.values())) / 2
+        py = (min(p["y"] for p in pins.values()) + max(p["y"] for p in pins.values())) / 2
+    return box[2] - box[0], box[3] - box[1], px - (box[0] + box[2]) / 2, py - (box[1] + box[3]) / 2
+
+
 def build(spec: dict, lib: Library | None = None) -> dict:
     lib = lib or Library()
     for key in ("output", "netlist"):
@@ -578,7 +591,9 @@ def build(spec: dict, lib: Library | None = None) -> dict:
     layout = spec.get("layout") or {}
     b = Builder(lib, out, models=models)
     params_of = {}
-    auto, autos = 0, []
+    autos = []
+    footprints = {}
+    cursor_x, cursor_y, row_h, GAP, WRAP_X = 150.0, 150.0, 0.0, 70.0, 880.0
     for inst in instances:
         key = lib.resolve(inst.part)
         if key is None:
@@ -603,14 +618,18 @@ def build(spec: dict, lib: Library | None = None) -> dict:
             pos = _layout_key(layout, refdes)
         if pos is not None and not (isinstance(pos, (list, tuple)) and 2 <= len(pos) <= 3):
             raise ValueError(f"{inst.refdes}: layout 坐标要写成 [x, y] 或 [x, y, 角度]")
-        if pos is None:                              # 没给坐标的元件按网格排开
-            pos = [150 + (auto % 5) * 180, 150 + (auto // 5) * 180]
-            auto += 1
+        if pos is None:                              # 没给坐标的元件按实际宽度从左到右排，一行排不下换行
+            w, h, ox, oy = footprints.setdefault(key, _footprint(lib, key))
+            if cursor_x + w / 2 > WRAP_X:
+                cursor_x, cursor_y, row_h = 150.0, cursor_y + row_h + GAP, 0.0
+            pos = [cursor_x + w / 2 + ox, cursor_y + h / 2 + oy]
+            cursor_x += w + GAP
+            row_h = max(row_h, h)
             autos.append(inst.refdes)
         b.place(refdes, key, nets, (float(pos[0]), float(pos[1])), int(pos[2]) % 360 if len(pos) > 2 else 0, inst=inst)
         params_of[refdes] = inst.params
     if autos:
-        b.warnings.append(f"{', '.join(autos)} 没有给坐标，已按网格自动放置（layout 里明确写坐标可复现布局）")
+        b.warnings.append(f"{', '.join(autos)} 没有给坐标，已按元件大小自动排布（layout 里明确写坐标可复现布局）")
     grounded = any("0" in (list(i.named.values()) + i.nets) for i in instances)
     grounds = layout.get("GND") or []
     if grounded and not grounds:
