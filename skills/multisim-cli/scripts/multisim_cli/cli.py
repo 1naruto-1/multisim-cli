@@ -119,12 +119,12 @@ def cmd_sim(a):
     if not (a.op or ac or tran):
         raise ValueError("至少选一种分析：--op / --ac / --tran")
     _out(sim.run(a.ms14, nets, op=a.op, ac=ac, tran=tran, ac_out=a.out, ac_in=a.in_,
-                 at=_floats(a.at) if a.at else (), csv_dir=a.csv))
+                 at=_floats(a.at) if a.at else (), csv_dir=a.csv, timeout=a.timeout))
 
 
 def cmd_spice(a):
     from . import sim
-    r = sim.spice(Path(a.cir).read_text(encoding="utf-8"), a.cmd)
+    r = sim.spice(Path(a.cir).read_text(encoding="utf-8"), a.cmd, timeout=a.timeout)
     vectors = r.pop("vectors", None)
     if vectors:
         r["vectors"] = {k: {"points": len(v), "first": v[0] if not isinstance(v[0], complex) else str(v[0]),
@@ -219,11 +219,13 @@ def main(argv=None):
     s.add_argument("--at", help="交流：要读数的频率，逗号分隔")
     s.add_argument("--tran", help="瞬态：时长[,采样率]，如 10m")
     s.add_argument("--csv", help="把数据点写成 CSV 的目录")
+    s.add_argument("--timeout", type=float, help="COM 子进程超时秒数（默认 300）")
     s.set_defaults(func=cmd_sim)
 
     s = sub.add_parser("spice", help="用 Multisim 的命令行引擎运行任意 SPICE 网表")
     s.add_argument("cir")
     s.add_argument("--cmd", action="append", required=True, help='分析命令，如 "tran 1u 10m"，可写多个')
+    s.add_argument("--timeout", type=float, default=120, help="引擎等待秒数（默认 120）")
     s.set_defaults(func=cmd_spice)
 
     s = sub.add_parser("capture", help="打开 Multisim 运行仿真，截取电路、仪器面板和整屏")

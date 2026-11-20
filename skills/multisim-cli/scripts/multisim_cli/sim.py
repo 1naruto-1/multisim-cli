@@ -234,7 +234,7 @@ def probe_nets(root, nets):
 
 
 def run(ms14: str, nets: list, op=False, ac=None, tran=None, ac_out=None, ac_in=None, at=(), csv_dir=None,
-        lib: Library | None = None) -> dict:
+        lib: Library | None = None, timeout: float | None = None) -> dict:
     """ac = (起始频率, 终止频率, 每十倍频点数)；tran = (时长, 采样率或 None)；nets 为空时测全部网络。"""
     lib = lib or Library()
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", Path(ms14).stem):
@@ -256,7 +256,8 @@ def run(ms14: str, nets: list, op=False, ac=None, tran=None, ac_out=None, ac_in=
         analyses.append({"type": "ac", "start": ac[0], "stop": ac[1], "points": ac[2], "outputs": list(outputs.values())})
     if tran:
         analyses.append({"type": "tran", "time": tran[0], "rate": tran[1], "outputs": list(outputs.values())})
-    raw = com.call({"op": "analyze", "ms14": str(probe_file), "analyses": analyses})
+    job = {"op": "analyze", "ms14": str(probe_file), "analyses": analyses}
+    raw = com.call(job, timeout=timeout or 300)
     by_output = {v: k for k, v in outputs.items()}
     result = {"outputs": outputs}
     if warnings:
@@ -306,12 +307,13 @@ def _write_csv(path: Path, header, rows):
         w.writerows(rows)
 
 
-def spice(netlist_text: str, commands: list) -> dict:
-    """任意 SPICE 文本交给 Multisim 的命令行仿真引擎（DoCommandLine）。"""
+def spice(netlist_text: str, commands: list, timeout: float = 120) -> dict:
+    """任意 SPICE 文本交给 Multisim 的命令行仿真引擎（DoCommandLine）。timeout 是引擎等待秒数。"""
     work = Path(CONFIG["work_dir"]) / "spice"
     if " " in str(work):
         raise ValueError("work_dir 不能含空格（Multisim 命令行引擎的限制）")
-    res = com.call({"op": "spice", "netlist": netlist_text, "commands": commands, "work": str(work)})
+    res = com.call({"op": "spice", "netlist": netlist_text, "commands": commands, "work": str(work),
+                    "timeout": timeout}, timeout=timeout + 60)
     res["log"] = xmlio.decode_uc(res["log"])[-4000:]
     if res.get("raw"):
         res["vectors"] = read_raw(res["raw"])

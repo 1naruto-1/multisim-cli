@@ -575,7 +575,7 @@ def build(spec: dict, lib: Library | None = None) -> dict:
     layout = spec.get("layout") or {}
     b = Builder(lib, out, models=models)
     params_of = {}
-    auto = 0
+    auto, autos = 0, []
     for inst in instances:
         key = lib.resolve(inst.part)
         if key is None:
@@ -603,9 +603,11 @@ def build(spec: dict, lib: Library | None = None) -> dict:
         if pos is None:                              # 没给坐标的元件按网格排开
             pos = [150 + (auto % 5) * 180, 150 + (auto // 5) * 180]
             auto += 1
-            b.warnings.append(f"{inst.refdes} 没有给坐标，已自动放置")
+            autos.append(inst.refdes)
         b.place(refdes, key, nets, (float(pos[0]), float(pos[1])), int(pos[2]) % 360 if len(pos) > 2 else 0, inst=inst)
         params_of[refdes] = inst.params
+    if autos:
+        b.warnings.append(f"{', '.join(autos)} 没有给坐标，已按网格自动放置（layout 里明确写坐标可复现布局）")
     grounded = any("0" in (list(i.named.values()) + i.nets) for i in instances)
     grounds = layout.get("GND") or []
     if grounded and not grounds:
