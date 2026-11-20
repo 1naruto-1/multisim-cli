@@ -86,33 +86,50 @@ def explode(block: bytes) -> bytes:
         raise ValueError("不是 DCL Implode 数据")
     buf = bytes(block[2:]) + b"\0" * 8
     out = bytearray()
-    pos = 0
+    acc = nbits = bp = 0                         # 位流累加器：低位先出，acc 的末 nbits 位有效
+
+    def look(n):                                 # 预读到有效位满 n 位（不消耗），给码表查 (符号, 码长)
+        nonlocal acc, nbits, bp
+        if nbits < n:                            # 一次多读几字节，减少逐字节拼接的次数
+            chunk = buf[bp:bp + max((n - nbits + 7) >> 3, 4)]
+            if not chunk:
+                raise ValueError("压缩数据损坏：位流耗尽")
+            acc |= int.from_bytes(chunk, "little") << nbits
+            nbits += len(chunk) * 8
+            bp += len(chunk)
+        return acc
+
+    lit, leng, dist = _LIT, _LEN, _DIST
+    append = out.append
     while True:
-        v = int.from_bytes(buf[pos >> 3:(pos >> 3) + 4], "little") >> (pos & 7)
+        v = look(14)
         if not v & 1:                                   # 字面量
             if ascii_lit:
-                sym, n = _LIT[(v >> 1) & 0x1FFF]
-                out.append(sym)
-                pos += 1 + n
+                sym, n = lit[(v >> 1) & 0x1FFF]
             else:
-                out.append((v >> 1) & 0xFF)
-                pos += 9
+                sym, n = (v >> 1) & 0xFF, 8
+            acc >>= 1 + n
+            nbits -= 1 + n
+            append(sym)
             continue
-        i, n = _LEN[(v >> 1) & 0x7F]
+        i, n = leng[(v >> 1) & 0x7F]
         e = EX_LEN_BITS[i]
-        length = LEN_BASE[i] + ((v >> (1 + n)) & ((1 << e) - 1)) + 2
-        pos += 1 + n + e
+        w = look(1 + n + e)
+        length = LEN_BASE[i] + ((w >> (1 + n)) & ((1 << e) - 1)) + 2
+        acc >>= 1 + n + e
+        nbits -= 1 + n + e
         if length == 519:
             break
-        v = int.from_bytes(buf[pos >> 3:(pos >> 3) + 4], "little") >> (pos & 7)
-        hi, n = _DIST[v & 0xFF]
+        hi, n = dist[look(8) & 0xFF]
         low_bits = 2 if length == 2 else dict_bits
-        dist = ((hi << low_bits) | ((v >> n) & ((1 << low_bits) - 1))) + 1
-        pos += n + low_bits
-        start = len(out) - dist
+        w = look(n + low_bits)
+        d = ((hi << low_bits) | ((w >> n) & ((1 << low_bits) - 1))) + 1
+        acc >>= n + low_bits
+        nbits -= n + low_bits
+        start = len(out) - d
         if start < 0:
             raise ValueError("压缩数据损坏：距离越界")
-        if dist >= length:
+        if d >= length:
             out += out[start:start + length]
         else:                                           # 重叠复制
             for k in range(length):
