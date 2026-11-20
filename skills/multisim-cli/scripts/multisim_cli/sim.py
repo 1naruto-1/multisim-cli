@@ -277,6 +277,9 @@ def run(ms14: str, nets: list, op=False, ac=None, tran=None, ac_out=None, ac_in=
             freq = data[next(iter(data))][0]
             cplx = {net: [complex(r, i) for r, i in zip(rows[1], rows[2])] for net, rows in data.items()}
             out = {"points": len(freq)}
+            if not ac_out:
+                result.setdefault("warnings", []).append(
+                    "交流分析要读数请指定输出网络（sim --ac 10,100k --out vout [--in vin] [--at 1k]）")
             if ac_out and ac_out.lower() in cplx:
                 num = cplx[ac_out.lower()]
                 den = cplx.get((ac_in or "").lower()) or [1] * len(num)
