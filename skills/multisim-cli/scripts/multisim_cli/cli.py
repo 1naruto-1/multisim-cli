@@ -116,6 +116,8 @@ def cmd_sim(a):
     if a.tran:
         v = _floats(a.tran, (1, 2))
         tran = (v[0], v[1] if len(v) > 1 else None)
+    if (a.out or a.in_ or a.at) and not ac:
+        raise ValueError("--out/--in/--at 只在 --ac 时使用")
     if not (a.op or ac or tran):
         raise ValueError("至少选一种分析：--op / --ac / --tran")
     _out(sim.run(a.ms14, nets, op=a.op, ac=ac, tran=tran, ac_out=a.out, ac_in=a.in_,
