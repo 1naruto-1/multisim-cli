@@ -7,43 +7,13 @@
 import re
 from collections import defaultdict
 
-from . import xmlio
+from . import symbol, xmlio
 from .parts import identity
 
 
 def _ref_key(text: str):
     """R2 < R10、U1.2 < U1.10 的自然排序键。"""
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", text)]
-
-
-def symbol_bbox(sym_item):
-    """符号图形（线、框、圆弧、图片，不含文字）在图纸上的外接矩形 (x0, y0, x1, y1)。"""
-    xs, ys = [], []
-
-    def walk(el, chain):
-        if el.tag == "HiddenPins" or el.get("Hidden") == "1":      # 隐藏的电源脚不画出来
-            return
-        if el.get("Transformer-M00") is not None:
-            chain = [el] + chain
-        tag = el.tag
-        pts = []
-        if not tag.startswith("CIITSymText") and not tag.startswith("CIITPinSymText"):
-            if el.get("pt0X") is not None and el.get("pt1X") is not None:
-                pts = [(float(el.get("pt0X")), float(el.get("pt0Y"))), (float(el.get("pt1X")), float(el.get("pt1Y")))]
-            elif el.get("ptCenterX") is not None:
-                pts = [(float(el.get("ptCenterX")), float(el.get("ptCenterY")))]
-        for x, y in pts:
-            for t in chain:
-                x, y = xmlio.transform(t, x, y)
-            xs.append(x)
-            ys.append(y)
-        for child in el:
-            walk(child, chain)
-
-    walk(sym_item[0], [])
-    if not xs:
-        return None
-    return min(xs), min(ys), max(xs), max(ys)
 
 
 class Circuit:
@@ -147,7 +117,7 @@ def check_file(path, expected: dict | None = None) -> dict:
         comp = c.comps.get(sym[0].get("CiComponent"))
         if comp is None:
             continue
-        box = symbol_bbox(sym)
+        box = symbol.bbox(sym)
         if box is None:
             continue
         name = xmlio.unasc(comp[0].get("LocalName"))
@@ -225,7 +195,7 @@ def inspect(path) -> dict:
             value = xmlio.unasc(params[1].get("Value")) if len(params) > 1 else None
         item = {"refdes": name, "part": ident[0], "family": ident[1], "value": value}
         sym = c.symbols.get(comp.get("SymCompID") or "")
-        box = symbol_bbox(sym) if sym is not None else None
+        box = symbol.bbox(sym) if sym is not None else None
         if box:                                      # 近似引脚中心，可直接写进 spec 的 layout
             item["pos"] = [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)]
         comps.append(item)

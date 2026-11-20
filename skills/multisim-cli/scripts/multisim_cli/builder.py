@@ -17,14 +17,12 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from . import netlist as nl
-from . import xmlio
+from . import symbol, xmlio
 from .parts import Library
 from .router import route_all
 
 # Multisim 颜色是 0x00BBGGRR
 COLORS = {"red": 255, "blue": 16711680, "green": 32768, "magenta": 16711935, "orange": 33023, "black": 0}
-MATRICES = {0: (1, 0, 0, 1), 90: (0, 1, -1, 0), 180: (-1, 0, 0, -1), 270: (0, -1, 1, 0)}
-GRID = 9
 
 SCOPE_KEYS = {
     "timebase": "NI_EWB_TIMEBASE_SCALE_VALUE",          # s/div
@@ -131,127 +129,6 @@ def apply_value(inst: nl.Instance, comp, kind: str) -> str | None:
             _set_param(comp, 5, ac[1])
         return xmlio.asc(f"{eng(src['dc'], 'u')}{'V' if inst.part == 'DC_POWER' else 'A'} ")
     return None
-
-
-# ---------------------------------------------------------------------------
-# 几何
-# ---------------------------------------------------------------------------
-_transform = xmlio.transform
-
-
-def pin_info(sym_item) -> dict:
-    """{端口ID: 引脚中心（已含符号旋转、不含平移）、引出方向、连接器ID}（移植自 multisim-mcp）。"""
-    sym = sym_item[0]
-    info = {}
-    for pin_item in sym_item.findall("./CIITSymbolComp/Objects/Item[@Class='CIITPinSymbolComp']"):
-        pin = pin_item[0]
-        conn_item = pin_item.find("./CIITPinSymbolComp/Objects/Item[@Class='CIITPinConnectorComp']")
-        conn = conn_item[0]
-        px, py = _transform(conn, float(conn.get("ptCenterX")), float(conn.get("ptCenterY")))
-        px, py = _transform(pin, px, py)
-        px, py = _transform(sym, px, py, translation=False)
-        px = round(px / GRID) * GRID if abs(px - round(px / GRID) * GRID) < .001 else px
-        py = round(py / GRID) * GRID if abs(py - round(py / GRID) * GRID) < .001 else py
-        direction = None
-        for lead in pin.findall("./Objects/Item/CODLineComp"):
-            ends = []
-            for n in (0, 1):
-                lx, ly = _transform(lead, float(lead.get(f"pt{n}X")), float(lead.get(f"pt{n}Y")))
-                lx, ly = _transform(pin, lx, ly)
-                ends.append(_transform(sym, lx, ly, translation=False))
-            for anchor, inside in (ends, ends[::-1]):
-                if abs(anchor[0] - px) < .01 and abs(anchor[1] - py) < .01:
-                    vx, vy = px - inside[0], py - inside[1]
-                    if abs(vx) > .01 and abs(vy) < .01:
-                        direction = (1 if vx > 0 else -1, 0)
-                    elif abs(vy) > .01 and abs(vx) < .01:
-                        direction = (0, 1 if vy > 0 else -1)
-        info[pin.get("PortID")] = {"x": px, "y": py, "direction": direction, "connector": conn_item.get("ID")}
-    return info
-
-
-def _rotate(sym_item, angle: int, relabel=False):
-    """设置符号旋转矩阵，并把标签摆正（文字保持水平）。
-
-    旋转过的符号总是重摆标签；relabel=True 时 0° 也重摆（两端元件统一成上名下值，
-    不用样例里五花八门的原始位置）。
-    """
-    if angle not in MATRICES:
-        raise ValueError(f"旋转角度只能是 0/90/180/270，收到 {angle}")
-    sym = sym_item[0]
-    a, b, c, d = MATRICES[angle]
-    for key, v in zip(("M00", "M01", "M10", "M11"), (a, b, c, d)):
-        sym.set("Transformer-" + key, str(v))
-    if angle == 0 and not relabel:
-        return
-    pins = pin_info(sym_item)
-    if not pins:
-        return
-    xs, ys = [p["x"] for p in pins.values()], [p["y"] for p in pins.values()]
-    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
-    if max(ys) - min(ys) > max(xs) - min(xs):   # 竖放：标签放右侧、左对齐
-        offsets, align = {"CIITSymTextCompName": (18, -9), "CIITSymTextCompValue": (18, 9)}, "0"
-    else:                                         # 横放：名字在上、数值在下，居中
-        offsets, align = {"CIITSymTextCompName": (0, -24), "CIITSymTextCompValue": (0, 15)}, "1"
-    for tag, (ox, oy) in offsets.items():
-        label = sym.find("./Objects/Item/" + tag)
-        if label is None:
-            continue
-        px, py = cx + ox, cy + oy
-        for key, v in {"M00": a, "M01": c, "M10": b, "M11": d, "M20": a * px + b * py, "M21": c * px + d * py}.items():
-            label.set("Transformer-" + key, f"{v:g}")
-        label.set("HorizontalAlign", align)
-
-
-def _label_boxes(sym_item, refdes):
-    """元件名和数值标签在图纸上占的矩形（按字号估算），布线时当作障碍。"""
-    sym = sym_item[0]
-    out = []
-    for tag in ("CIITSymTextCompName", "CIITSymTextCompValue"):
-        label = sym.find("./Objects/Item/" + tag)
-        lines = xmlio.text(label.get("Output") or "").strip().splitlines() if label is not None else []
-        if not any(line.strip() for line in lines) or label.get("Hidden") == "1":
-            continue
-        x, y = _transform(sym, *_transform(label, 0, 0))
-        size = abs(float(label.get("Font-Height") or 13))
-        size = size if size > 9 else 16                      # 正值字号按点数给出，约 16 像素
-        w, h = max(len(line.rstrip()) for line in lines) * size * 0.6, len(lines) * size * 1.15
-        if label.get("HorizontalAlign") == "1":
-            x -= w / 2
-        # 向外取整到网格，绕开标签的导线也落在网格上
-        gx0, gy0 = math.floor((x - 2) / GRID) * GRID, math.floor((y - 2) / GRID) * GRID
-        gx1, gy1 = math.ceil((x + w + 2) / GRID) * GRID, math.ceil((y + h + 2) / GRID) * GRID
-        out.append({"refdes": f"{refdes}:{tag}", "owner": refdes, "x": gx0, "y": gy0, "width": gx1 - gx0, "height": gy1 - gy0})
-    return out
-
-
-def _horizontal(sym_item) -> bool:
-    """两端元件的原始符号是否横放（电阻电容电感二极管）；电源类原本就是竖放的。"""
-    pins = list(pin_info(sym_item).values())
-    return len(pins) == 2 and abs(pins[0]["y"] - pins[1]["y"]) < 1
-
-
-def _base_angle(sym_item, ports, pin_order) -> int:
-    """两端元件统一成 0° 时第一个节点在左（电容等原生符号的 1 号端在右边，要先转 180°）。"""
-    if len(pin_order) != 2:
-        return 0
-    pins = pin_info(sym_item)
-    name_of = {p.get("CiID"): xmlio.unasc(p[0].get("LocalName")) for p in ports}
-    at = {name_of.get(pid): p for pid, p in pins.items()}
-    a, b = at.get(pin_order[0]), at.get(pin_order[1])
-    if a and b and abs(a["y"] - b["y"]) < 1 and a["x"] > b["x"]:
-        return 180
-    return 0
-
-
-def _snap(value: float) -> float:
-    return round(value / GRID) * GRID
-
-
-def _snap_pin(t: float, pin: float) -> float:
-    """微调平移量 t，使 t + pin 落在网格上。"""
-    rem = (t + pin) % GRID
-    return t - rem + (GRID if rem > GRID / 2 else 0)
 
 
 # ---------------------------------------------------------------------------
@@ -430,18 +307,19 @@ class Builder:
             label = sym.find("./Objects/Item/" + tag)
             if label is not None and float(label.get("Font-Height") or -13) > 0:
                 label.set("Font-Height", "-13")      # 个别样例用正数字号，显示得特别大
-        base = _base_angle(sym_item, ports, pin_order)
-        _rotate(sym_item, (angle + base) % 360, relabel=len(pin_order) == 2 and base in (0, 180) and _horizontal(sym_item))
-        pins = pin_info(sym_item)
+        base = symbol.base_angle(sym_item, ports, pin_order)
+        symbol.rotate(sym_item, (angle + base) % 360,
+                      relabel=len(pin_order) == 2 and base in (0, 180) and symbol.horizontal(sym_item))
+        pins = symbol.pin_info(sym_item)
         if pins:
             xs = [p["x"] for p in pins.values()]
             ys = [p["y"] for p in pins.values()]
             first = next(iter(pins.values()))
             # 引脚中心对准 center 后，还要保证引脚本身落在网格上（接线端子吸网格）
-            tx = _snap_pin(_snap(center[0] - (min(xs) + max(xs)) / 2), first["x"])
-            ty = _snap_pin(_snap(center[1] - (min(ys) + max(ys)) / 2), first["y"])
+            tx = symbol.snap_pin(symbol.snap(center[0] - (min(xs) + max(xs)) / 2), first["x"])
+            ty = symbol.snap_pin(symbol.snap(center[1] - (min(ys) + max(ys)) / 2), first["y"])
         else:
-            tx, ty = _snap(center[0]), _snap(center[1])
+            tx, ty = symbol.snap(center[0]), symbol.snap(center[1])
         sym.set("Transformer-M20", f"{tx:g}")
         sym.set("Transformer-M21", f"{ty:g}")
 
@@ -468,7 +346,7 @@ class Builder:
         box = {"refdes": refdes, "x": x0 - 18, "y": y0 - 18,
                "width": max(p[0] for p in pts) - x0 + 36, "height": max(p[1] for p in pts) - y0 + 36}
         self.boxes.append(box)
-        self.labels.extend(_label_boxes(sym_item, refdes))
+        self.labels.extend(symbol.label_boxes(sym_item, refdes))
         self.placements.append({"refdes": refdes, "part": part_name, "center": [center[0], center[1]], "angle": angle,
                                 "box": [box["x"], box["y"], box["width"], box["height"]]})
 

@@ -48,13 +48,13 @@ def cmd_parts(a):
 
 def _pin_xy(lib, key):
     """0° 放置时各引脚相对引脚中心的坐标、引出方向，以及符号本体范围，规划布局用。"""
-    from . import builder, check, parts, xmlio
+    from . import parts, symbol, xmlio
     part = lib.load(key)
     items = part.find("Items")
     sym = items.find("Item[@Class='CIITSymbolComp']")
     ports = [i for i in items if i.get("Class") == "CiPort"]
-    builder._rotate(sym, builder._base_angle(sym, ports, lib.index[key]["pins"]))
-    pins = builder.pin_info(sym)
+    symbol.rotate(sym, symbol.base_angle(sym, ports, lib.index[key]["pins"]))
+    pins = symbol.pin_info(sym)
     if not pins:
         return {}, ""
     name_of = {p.get("CiID"): xmlio.unasc(p[0].get("LocalName")) for p in ports}
@@ -67,7 +67,7 @@ def _pin_xy(lib, key):
         name = name_of.get(pid, pid)
         label = f"{name}（{meaning[name]}）" if name in meaning else name
         pin_xy[label] = f"({p['x'] - cx:g}, {p['y'] - cy:g}) {words.get(p['direction'], '')}"
-    box = check.symbol_bbox(sym)
+    box = symbol.bbox(sym)
     body = f"x {box[0] - cx:+.0f}..{box[2] - cx:+.0f}, y {box[1] - cy:+.0f}..{box[3] - cy:+.0f}（不含名称标签）" if box else ""
     return pin_xy, body
 

@@ -7,6 +7,7 @@
 import cmath
 import csv
 import math
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -245,6 +246,8 @@ def run(ms14: str, nets: list, op=False, ac=None, tran=None, ac_out=None, ac_in=
         lib: Library | None = None) -> dict:
     """ac = (起始频率, 终止频率, 每十倍频点数)；tran = (时长, 采样率或 None)；nets 为空时测全部网络。"""
     lib = lib or Library()
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+", Path(ms14).stem):
+        raise ValueError("电路文件名只能含英文、数字、下划线、短横线（探针靠文件名匹配）")
     root = xmlio.load(ms14)
     requested = list(nets) + [n for n in (ac_out, ac_in) if n]
     nets, warnings = probe_nets(root, requested)
