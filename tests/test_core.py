@@ -50,7 +50,8 @@ def test_encode_multisection():
 def test_netlist_parse():
     insts = netlist.parse("""* demo
 V1 vin 0 DC 0 AC 1 SIN(0 1 1k)
-R1 vin vout 4.7k
+; 整行注释
+R1 vin vout 4.7k ; 行内注释
 C1 vout GND 0.1u
 XU1 inp inn vp vn out LM324AJ
 U2 LM555CN GND=0 TRI=t OUT=o
@@ -246,6 +247,25 @@ def test_build_model_override(tmp_path):
     root = xmlio.load(r["ms14"])
     card = next(el for el in root.iter("CiaCString") if ".MODEL" in (el.get("String") or "").upper())
     assert "BF=42" in xmlio.unasc(card.get("String"))
+
+
+@needs_library
+def test_model_override_by_part_name(tmp_path):
+    """覆盖键支持元件名：LM324AJ 的内部模型卡叫 LM158_4，用户写的是元件名。"""
+    if not Library().resolve("LM324AJ"):
+        pytest.skip("库里没有 LM324AJ")
+    spec = {"output": str(tmp_path / "ovr.ms14"),
+            "netlist": "V1 vin 0 DC 1\nV2 vcc 0 DC 15\nXU1 vin vout vcc 0 vout LM324AJ\n"
+                       ".subckt LM324AJ inp inn vsp vsm out\nE1 out vsm inp inn 10\n.ends\n",
+            "layout": {"V1": [100, 260], "V2": [100, 100], "XU1": [350, 200],
+                       "GND": [[100, 350], [350, 320]]}}
+    r = builder.build(spec)
+    assert not any("没被任何元件用到" in w for w in r["warnings"])
+    root = xmlio.load(r["ms14"])
+    card = xmlio.unasc(next(el.get("String") for el in root.iter("CiaCString")
+                            if ".SUBCKT" in (el.get("String") or "").upper()))
+    assert "E1 OUT VSM INP INN 10" in card.upper()      # 覆盖内容进了卡片
+    assert not card.lstrip().upper().startswith(".SUBCKT LM324AJ")   # 头部名字已改成内部模型名
 
 
 @needs_library

@@ -66,8 +66,8 @@ class Instance:
 def _logical_lines(text: str):
     lines = []
     for raw in text.splitlines():
-        s = raw.strip()
-        if not s or s.startswith(("*", ";")):
+        s = raw.split(";", 1)[0].strip()         # SPICE 里 ; 起是行内注释
+        if not s or s.startswith("*"):
             continue
         if s.startswith("+") and lines:
             lines[-1] += " " + s[1:].strip()

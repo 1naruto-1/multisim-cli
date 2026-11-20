@@ -1,2 +1,2 @@
 """multisim-cli：用文字控制 NI Multisim 14。"""
-__version__ = "0.3.0"
+__version__ = "0.2.0"

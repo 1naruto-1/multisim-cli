@@ -286,9 +286,12 @@ class Builder:
                 if card is not None:
                     card.set("String", re.sub(r"(?i)^(&ASC\s*\.(?:SUBCKT|MODEL)\s+)\S+", lambda mm: mm.group(1) + new,
                                               card.get("String", ""), count=1))
-            override = self.model_override.get(parts[0].lower())
-            if override is not None:
-                self.model_used.add(parts[0].lower())
+            # 覆盖键先按模型名再按元件名查：LM324AJ 的内部模型叫 LM158_4，用户写的是元件名
+            override_key = next((k for k in (parts[0].lower(), part_name.lower())
+                                 if k in self.model_override), None)
+            if override_key is not None:
+                override = self.model_override[override_key]
+                self.model_used.add(override_key)
                 if card is None:
                     self.warnings.append(f"{parts[0]} 没有可写的模型卡片，spec 的 models 覆盖被忽略")
                 else:
