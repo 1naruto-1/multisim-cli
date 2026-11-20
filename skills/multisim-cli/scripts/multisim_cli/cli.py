@@ -9,18 +9,18 @@ def _out(obj):
     print(json.dumps(obj, ensure_ascii=False, indent=1, default=str))
 
 
-def _floats(text, n=None):
+def _floats(text, counts=None):
     from .netlist import parse_value
     vals = [parse_value(t) for t in text.split(",") if t.strip()]
-    if n and len(vals) not in n:
-        raise SystemExit(f"参数 {text!r} 的个数不对")
+    if counts and len(vals) not in counts:
+        raise ValueError(f"参数 {text!r} 的个数不对")
     return vals
 
 
 def cmd_parts(a):
     from . import parts
     if a.action in ("harvest", "fetch", "show") and not a.arg:
-        raise SystemExit(f"parts {a.action} 需要一个参数")
+        raise ValueError(f"parts {a.action} 需要一个参数")
     lib = parts.Library()
     if a.action == "init":
         r = parts.init_library(lib)
@@ -31,7 +31,7 @@ def cmd_parts(a):
     elif a.action == "show":
         key = lib.resolve(a.arg or "")
         if key is None:
-            raise SystemExit(f"元件库里没有 {a.arg!r}（可试 `parts fetch {a.arg}`）")
+            raise ValueError(f"元件库里没有 {a.arg!r}（可试 `parts fetch {a.arg}`）")
         pin_xy, body = _pin_xy(lib, key)
         _out({"name": key, **lib.index[key], "pin_xy": pin_xy, "body": body})
     elif a.action == "harvest":
@@ -114,7 +114,7 @@ def cmd_sim(a):
         v = _floats(a.tran, (1, 2))
         tran = (v[0], v[1] if len(v) > 1 else None)
     if not (a.op or ac or tran):
-        raise SystemExit("至少选一种分析：--op / --ac / --tran")
+        raise ValueError("至少选一种分析：--op / --ac / --tran")
     _out(sim.run(a.ms14, nets, op=a.op, ac=ac, tran=tran, ac_out=a.out, ac_in=a.in_,
                  at=_floats(a.at) if a.at else (), csv_dir=a.csv))
 
@@ -166,7 +166,8 @@ def cmd_codec(a):
 
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8")
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     from . import __version__
     p = argparse.ArgumentParser(prog="multisim-cli", description="用文字控制 NI Multisim 14：生成电路、预览、仿真取数、真实截图")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -207,7 +208,7 @@ def main(argv=None):
 
     s = sub.add_parser("sim", help="对 .ms14 做直流工作点 / 交流扫描 / 瞬态分析")
     s.add_argument("ms14")
-    s.add_argument("--nets", help="要测的网络，逗号分隔")
+    s.add_argument("--nets", help="要测的网络，逗号分隔；缺省测全部网络")
     s.add_argument("--op", action="store_true", help="直流工作点")
     s.add_argument("--ac", help="交流扫描：起始,终止[,每十倍频点数]，如 10,100k,100")
     s.add_argument("--out", help="交流：输出网络")

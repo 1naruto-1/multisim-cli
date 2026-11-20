@@ -16,12 +16,6 @@ def _ref_key(text: str):
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", text)]
 
 
-def _transform(el, x, y):
-    g = lambda k, d: float(el.get("Transformer-" + k, d))
-    return (x * g("M00", "1") + y * g("M10", "0") + g("M20", "0"),
-            x * g("M01", "0") + y * g("M11", "1") + g("M21", "0"))
-
-
 def symbol_bbox(sym_item):
     """符号图形（线、框、圆弧、图片，不含文字）在图纸上的外接矩形 (x0, y0, x1, y1)。"""
     xs, ys = [], []
@@ -40,7 +34,7 @@ def symbol_bbox(sym_item):
                 pts = [(float(el.get("ptCenterX")), float(el.get("ptCenterY")))]
         for x, y in pts:
             for t in chain:
-                x, y = _transform(t, x, y)
+                x, y = xmlio.transform(t, x, y)
             xs.append(x)
             ys.append(y)
         for child in el:

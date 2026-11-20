@@ -37,7 +37,7 @@ python <本 skill 目录>/scripts/msim.py <命令> ...
 | `preview x.ms14 x.png` | 用 Multisim 导出电路图（几秒） |
 | `check x.ms14` | 自检：导线是否与网络一致、元件重叠、导线穿过元件、交叉数 |
 | `inspect x.ms14` | 读出元件、网络、仪器面板设置（可读用户自己画的电路） |
-| `sim x.ms14 --nets a,b --op / --ac 10,100k[,点数] --out b --in a --at 1k / --tran 10m[,采样率] [--csv 目录]` | Multisim 仿真取数 |
+| `sim x.ms14 [--nets a,b] --op / --ac 10,100k[,点数] --out b --in a --at 1k / --tran 10m[,采样率] [--csv 目录]` | Multisim 仿真取数；--nets 缺省测全部网络 |
 | `spice x.cir --cmd "tran 1u 10m"` | 任意 SPICE 文本交给 Multisim 命令行引擎 |
 | `capture x.ms14 输出目录` | 真实截图：`<stem>_circuit.png`、`<stem>_XSC1.png` 等面板、`<stem>_screen.png` 整屏 |
 | `set-sim-time x.ms14 20ms` | 改交互式仿真结束时间 |

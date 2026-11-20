@@ -13,19 +13,26 @@ import subprocess
 import time
 from pathlib import Path
 
-import numpy as np
-import win32api
-import win32con
-import win32gui
-import win32process
-import win32ui
-from PIL import Image, ImageGrab
-from scipy import ndimage
+try:
+    import numpy as np
+    import win32api
+    import win32con
+    import win32gui
+    import win32process
+    import win32ui
+    from PIL import Image, ImageGrab
+    from scipy import ndimage
+except ImportError as exc:
+    raise RuntimeError(f"capture 需要 Windows 和截图依赖（缺 {exc.name}）：运行 `setup --capture` 安装"
+                       " pywin32/pillow/numpy/scipy") from exc
 
 from . import xmlio
 from .config import CONFIG
 
-ctypes.windll.shcore.SetProcessDpiAwareness(2)
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)   # 截图坐标按物理像素
+except (OSError, AttributeError):
+    pass
 user32 = ctypes.windll.user32
 PANEL_HINTS = ("XSC", "XBP", "XFG", "XMM", "示波器", "波特", "函数", "万用表", "Oscilloscope", "Bode", "Function", "Multimeter")
 

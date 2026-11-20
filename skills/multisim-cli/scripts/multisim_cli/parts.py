@@ -275,7 +275,7 @@ def harvest_path(target: Path, lib: Library, force: bool = False, label_root: Pa
     cache = {}
     for f, only in jobs:
         try:
-            root = cache.get(f) or xmlio.load(f)
+            root = cache[f] if f in cache else xmlio.load(f)   # Element 无子节点时布尔为假，不能用 or
         except Exception as exc:          # 个别文件损坏不影响其它
             failed.append(f"{f.name}: {exc}")
             continue

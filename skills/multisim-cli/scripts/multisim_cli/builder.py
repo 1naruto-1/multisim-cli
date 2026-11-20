@@ -136,10 +136,7 @@ def apply_value(inst: nl.Instance, comp, kind: str) -> str | None:
 # ---------------------------------------------------------------------------
 # 几何
 # ---------------------------------------------------------------------------
-def _transform(el, x, y, translation=True):
-    g = lambda k, d: float(el.get("Transformer-" + k, d))
-    return (x * g("M00", "1") + y * g("M10", "0") + (g("M20", "0") if translation else 0),
-            x * g("M01", "0") + y * g("M11", "1") + (g("M21", "0") if translation else 0))
+_transform = xmlio.transform
 
 
 def pin_info(sym_item) -> dict:
@@ -249,6 +246,12 @@ def _base_angle(sym_item, ports, pin_order) -> int:
 
 def _snap(value: float) -> float:
     return round(value / GRID) * GRID
+
+
+def _snap_pin(t: float, pin: float) -> float:
+    """微调平移量 t，使 t + pin 落在网格上。"""
+    rem = (t + pin) % GRID
+    return t - rem + (GRID if rem > GRID / 2 else 0)
 
 
 # ---------------------------------------------------------------------------
@@ -434,10 +437,9 @@ class Builder:
             xs = [p["x"] for p in pins.values()]
             ys = [p["y"] for p in pins.values()]
             first = next(iter(pins.values()))
-            tx = _snap(center[0] - (min(xs) + max(xs)) / 2)
-            ty = _snap(center[1] - (min(ys) + max(ys)) / 2)
-            tx -= (tx + first["x"]) % GRID if (tx + first["x"]) % GRID <= GRID / 2 else (tx + first["x"]) % GRID - GRID
-            ty -= (ty + first["y"]) % GRID if (ty + first["y"]) % GRID <= GRID / 2 else (ty + first["y"]) % GRID - GRID
+            # 引脚中心对准 center 后，还要保证引脚本身落在网格上（接线端子吸网格）
+            tx = _snap_pin(_snap(center[0] - (min(xs) + max(xs)) / 2), first["x"])
+            ty = _snap_pin(_snap(center[1] - (min(ys) + max(ys)) / 2), first["y"])
         else:
             tx, ty = _snap(center[0]), _snap(center[1])
         sym.set("Transformer-M20", f"{tx:g}")
@@ -489,56 +491,109 @@ class Builder:
         return pins
 
     # -- 布线 --------------------------------------------------------------
+    def _attach_extpin(self, c):
+        """在连接点放一个图纸引脚（导线端子），并把元件符号的连接器指向它。"""
+        pin_item = self.lib.struct("extpin.xml")
+        xmlio.remap([pin_item], self.ids)
+        p = pin_item[0]
+        p.set("CenterX", f"{c['x']:g}")
+        p.set("CenterY", f"{c['y']:g}")
+        p.find("ConnectList/Item").set("ID", c["connector"])
+        self.refs.append(pin_item)
+        c["extpin"] = pin_item.get("ID")
+        conn_item = self._conn_items[c["symbol"].get("ID")].get(c["connector"])
+        if conn_item is not None:
+            clist = conn_item[0].find("ConnectList")
+            if clist is None:
+                clist = ET.SubElement(conn_item[0], "ConnectList")
+            xmlio.clear(clist)       # Class 不能省，否则 Multisim 认不出引脚连到了哪根线
+            clist.append(ET.Element("Item", {"ID": c["extpin"], "Class": "CODPinComp"}))
+
+    def _junction(self, jx, jy, count):
+        """在 (jx, jy) 放一个结点和 count 个成员引脚，返回成员 ID 列表。"""
+        owner_item = self.lib.struct("junction_owner.xml")
+        xmlio.remap([owner_item], self.ids)
+        owner = owner_item[0]
+        owner.set("Transformer-M20", f"{jx:g}")
+        owner.set("Transformer-M21", f"{jy:g}")
+        owner.set("CenterX", "0")          # 模板残留的中心偏移会把结点圆点画到别处
+        owner.set("CenterY", "0")
+        xmlio.clear(owner.find("ConnectList"))
+        ids = []
+        for _ in range(count):
+            member_item = self.lib.struct("junction_member.xml")
+            xmlio.remap([member_item], self.ids)
+            member_item[0].set("CenterX", f"{jx:g}")
+            member_item[0].set("CenterY", f"{jy:g}")
+            member_item[0].find("ConnectList/Item").set("ID", owner_item.get("ID"))
+            self.refs.append(member_item)
+            owner.find("ConnectList").append(ET.Element("Item", {"ID": member_item.get("ID"), "Class": "CODPinComp"}))
+            ids.append(member_item.get("ID"))
+        self.objects.append(owner_item)
+        # owner 也要进 ReferencedComponents：否则 GUI 里拖动元件后结点会悬空（上游 v1.3.1 同修复）
+        self.refs.append(ET.Element("Item", {"ID": owner_item.get("ID"), "Class": "CODPinComp"}))
+        return ids
+
+    def _wire(self, net, node_id, c1, c2, path, colors):
+        wire_item = self.lib.struct("wire_named.xml")
+        xmlio.remap([wire_item], self.ids)
+        w = wire_item[0]
+        w.set("Connect1", c1)
+        w.set("Connect2", c2)
+        w.set("Node", node_id)
+        points = w.find("Points")
+        xmlio.clear(points)
+        for px, py in path:
+            points.append(ET.Element("Item", {"X": f"{px:g}", "Y": f"{py:g}"}))
+        mod = w.find("./ElectricalObject/ModifierInfo/Element")
+        if net == "0":
+            mod.set("NetModifier", "&ASCNI_EWB_NET_AUTONAMED")
+            mod.find("Item").set("Value", "")
+        else:
+            mod.set("NetModifier", "&ASCNI_EWB_NET_NAME")
+            mod.find("Item").set("Value", xmlio.asc(net))
+        if net in colors:                    # 示波器波形颜色跟随所接导线
+            w.set("PenColor", str(colors[net]))
+            w.set("Pen-Color", str(colors[net]))
+            w.set("LockedPenColor", "1")
+        self.objects.append(wire_item)
+        self.refs.append(ET.Element("Item", {"ID": wire_item.get("ID"), "Class": "CIITLinkComp"}))
+        return wire_item
+
+    def _nodetext(self, net, items, hidden):
+        """网络名标签：挂到该网络每根导线上，放在最长的水平段上方。"""
+        text_item = self.lib.struct("nodetext.xml")
+        xmlio.remap([text_item], self.ids)
+        t = text_item[0]
+        segs = [s for path in self.wires[net] for s in zip(path, path[1:]) if s[0][1] == s[1][1]]
+        if segs:
+            a, b = max(segs, key=lambda s: abs(s[0][0] - s[1][0]))
+            t.set("Transformer-M20", f"{(a[0] + b[0]) / 2:g}")
+            t.set("Transformer-M21", f"{a[1] - 12:g}")
+        if hidden:
+            t.set("Hidden", "1")
+        links = t.find("Links")
+        xmlio.clear(links)
+        for wire_item in items:
+            wire_item[0].set("NodeText", text_item.get("ID"))
+            links.append(ET.Element("Item", {"ID": wire_item.get("ID"), "Class": "CIITLinkComp"}))
+        self.objects.append(text_item)
+        self.refs.append(ET.Element("Item", {"ID": text_item.get("ID"), "Class": "CODNodeTextComp"}))
+
     def wire_all(self, colors: dict, net_names: bool):
-        for net, conns in self.connections.items():
-            if len(conns) < 2:
-                continue
-            for c in conns:
-                pin_item = self.lib.struct("extpin.xml")
-                xmlio.remap([pin_item], self.ids)
-                p = pin_item[0]
-                p.set("CenterX", f"{c['x']:g}")
-                p.set("CenterY", f"{c['y']:g}")
-                p.find("ConnectList/Item").set("ID", c["connector"])
-                self.refs.append(pin_item)
-                c["extpin"] = pin_item.get("ID")
-                conn_item = self._conn_items[c["symbol"].get("ID")].get(c["connector"])
-                if conn_item is not None:
-                    clist = conn_item[0].find("ConnectList")
-                    if clist is None:
-                        clist = ET.SubElement(conn_item[0], "ConnectList")
-                    xmlio.clear(clist)       # Class 不能省，否则 Multisim 认不出引脚连到了哪根线
-                    clist.append(ET.Element("Item", {"ID": c["extpin"], "Class": "CODPinComp"}))
+        for conns in self.connections.values():
+            if len(conns) >= 2:
+                for c in conns:
+                    self._attach_extpin(c)
         islands, fallbacks = route_all(self.connections, self.boxes, self.labels)
         if fallbacks:
             self.warnings.append(f"{fallbacks} 段导线没找到无障碍路径，用了简单折线，请看预览图调整布局")
-        self.wires = {}
-        net_wire_items = {}
+        self.wires, net_wire_items = {}, {}
         for net, conns, edges, junctions in islands:
             members = {}
             for k, (jx, jy) in enumerate(junctions):
                 count = sum((e["a"] == ("j", k)) + (e["b"] == ("j", k)) for e in edges)
-                owner_item = self.lib.struct("junction_owner.xml")
-                xmlio.remap([owner_item], self.ids)
-                owner = owner_item[0]
-                owner.set("Transformer-M20", f"{jx:g}")
-                owner.set("Transformer-M21", f"{jy:g}")
-                owner.set("CenterX", "0")          # 模板残留的中心偏移会把结点圆点画到别处
-                owner.set("CenterY", "0")
-                xmlio.clear(owner.find("ConnectList"))
-                members[k] = []
-                for _ in range(count):
-                    member_item = self.lib.struct("junction_member.xml")
-                    xmlio.remap([member_item], self.ids)
-                    member_item[0].set("CenterX", f"{jx:g}")
-                    member_item[0].set("CenterY", f"{jy:g}")
-                    member_item[0].find("ConnectList/Item").set("ID", owner_item.get("ID"))
-                    self.refs.append(member_item)
-                    owner.find("ConnectList").append(ET.Element("Item", {"ID": member_item.get("ID"), "Class": "CODPinComp"}))
-                    members[k].append(member_item.get("ID"))
-                self.objects.append(owner_item)
-                # owner 也要进 ReferencedComponents：否则 GUI 里拖动元件后结点会悬空（上游 v1.3.1 同修复）
-                self.refs.append(ET.Element("Item", {"ID": owner_item.get("ID"), "Class": "CODPinComp"}))
+                members[k] = self._junction(jx, jy, count)
 
             def endpoint(end):
                 kind, idx = end
@@ -546,49 +601,11 @@ class Builder:
 
             node_id = self.node(net).get("CiID")
             for e in edges:
-                wire_item = self.lib.struct("wire_named.xml")
-                xmlio.remap([wire_item], self.ids)
-                w = wire_item[0]
-                w.set("Connect1", endpoint(e["a"]))
-                w.set("Connect2", endpoint(e["b"]))
-                w.set("Node", node_id)
-                points = w.find("Points")
-                xmlio.clear(points)
-                for px, py in e["path"]:
-                    points.append(ET.Element("Item", {"X": f"{px:g}", "Y": f"{py:g}"}))
-                mod = w.find("./ElectricalObject/ModifierInfo/Element")
-                if net == "0":
-                    mod.set("NetModifier", "&ASCNI_EWB_NET_AUTONAMED")
-                    mod.find("Item").set("Value", "")
-                else:
-                    mod.set("NetModifier", "&ASCNI_EWB_NET_NAME")
-                    mod.find("Item").set("Value", xmlio.asc(net))
-                if net in colors:                    # 示波器波形颜色跟随所接导线
-                    w.set("PenColor", str(colors[net]))
-                    w.set("Pen-Color", str(colors[net]))
-                    w.set("LockedPenColor", "1")
-                self.objects.append(wire_item)
-                self.refs.append(ET.Element("Item", {"ID": wire_item.get("ID"), "Class": "CIITLinkComp"}))
+                wire_item = self._wire(net, node_id, endpoint(e["a"]), endpoint(e["b"]), e["path"], colors)
                 net_wire_items.setdefault(net, []).append(wire_item)
                 self.wires.setdefault(net, []).append(e["path"])
         for net, items in net_wire_items.items():   # 每个网络一个网络名标签
-            text_item = self.lib.struct("nodetext.xml")
-            xmlio.remap([text_item], self.ids)
-            t = text_item[0]
-            segs = [s for path in self.wires[net] for s in zip(path, path[1:]) if s[0][1] == s[1][1]]
-            if segs:
-                a, b = max(segs, key=lambda s: abs(s[0][0] - s[1][0]))
-                t.set("Transformer-M20", f"{(a[0] + b[0]) / 2:g}")
-                t.set("Transformer-M21", f"{a[1] - 12:g}")
-            if not net_names:
-                t.set("Hidden", "1")
-            links = t.find("Links")
-            xmlio.clear(links)
-            for wire_item in items:
-                wire_item[0].set("NodeText", text_item.get("ID"))
-                links.append(ET.Element("Item", {"ID": wire_item.get("ID"), "Class": "CIITLinkComp"}))
-            self.objects.append(text_item)
-            self.refs.append(ET.Element("Item", {"ID": text_item.get("ID"), "Class": "CODNodeTextComp"}))
+            self._nodetext(net, items, not net_names)
 
     # -- 收尾 --------------------------------------------------------------
     def finish(self, instruments: dict, params_of: dict, sim_time, sheet):
@@ -667,6 +684,9 @@ def _layout_key(layout: dict, refdes: str):
 
 def build(spec: dict, lib: Library | None = None) -> dict:
     lib = lib or Library()
+    for key in ("output", "netlist"):
+        if key not in spec:
+            raise ValueError(f"spec 缺少 {key!r} 字段（写法见 references/spec.md）")
     out = Path(spec["output"]).resolve()
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", out.stem) or out.suffix.lower() != ".ms14":
         raise ValueError("output 必须是 .ms14，文件名只能含英文、数字、下划线、短横线")

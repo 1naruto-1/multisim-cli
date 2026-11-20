@@ -60,33 +60,33 @@ def _probe_point(paths, others, pins):
 
 def net_wires(root):
     """返回 ({网络名: [导线折线, ...]}, 元件引脚坐标集合)；仪器端子和结点不算元件引脚。"""
-    names = {it.get("CiID"): xmlio.unasc(it[0].get("LocalName")).lower()
-             for it in root.iter("Item") if it.get("Class") == "CiNode" and len(it)}
-    out = {}
+    by_class = {}
     for it in root.iter("Item"):
-        if it.get("Class") != "CIITLinkComp" or not len(it):
-            continue
+        if len(it):
+            by_class.setdefault(it.get("Class"), []).append(it)
+    names = {it.get("CiID"): xmlio.unasc(it[0].get("LocalName")).lower()
+             for it in by_class.get("CiNode", ())}
+    out = {}
+    for it in by_class.get("CIITLinkComp", ()):
         w = it[0]
         net = names.get(w.get("Node"))
         if net is None:
             continue
         pts = [(float(p.get("X")), float(p.get("Y"))) for p in w.find("Points")]
         out.setdefault(net, []).append(pts)
-    instruments = {it.get("CiID") for it in root.iter("Item") if it.get("Class") == "CiComponent" and len(it)
-                   and (identity(it[0]) or ("", "", ""))[2] == "instrument"}
+    instruments = {it.get("CiID") for it in by_class.get("CiComponent", ())
+                   if (identity(it[0]) or ("", "", ""))[2] == "instrument"}
     owner = {}                                   # 连接器 ID → 是否属于仪器
-    for it in root.iter("Item"):
-        if it.get("Class") == "CIITSymbolComp" and len(it):
-            is_inst = it[0].get("CiComponent") in instruments
-            for c in it.iter("Item"):
-                if c.get("Class") == "CIITPinConnectorComp" and len(c):
-                    owner[c.get("ID")] = is_inst
+    for it in by_class.get("CIITSymbolComp", ()):
+        is_inst = it[0].get("CiComponent") in instruments
+        for c in it.iter("Item"):
+            if c.get("Class") == "CIITPinConnectorComp" and len(c):
+                owner[c.get("ID")] = is_inst
     pins = set()
-    for it in root.iter("Item"):
-        if it.get("Class") == "CODPinComp" and len(it):
-            link = it[0].find("ConnectList/Item")
-            if link is not None and link.get("Class") == "CIITPinConnectorComp" and owner.get(link.get("ID")) is False:
-                pins.add((float(it[0].get("CenterX")), float(it[0].get("CenterY"))))
+    for it in by_class.get("CODPinComp", ()):
+        link = it[0].find("ConnectList/Item")
+        if link is not None and link.get("Class") == "CIITPinConnectorComp" and owner.get(link.get("ID")) is False:
+            pins.add((float(it[0].get("CenterX")), float(it[0].get("CenterY"))))
     return out, pins
 
 
@@ -232,18 +232,28 @@ def tran_summary(t, v):
 # ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
+def probe_nets(root, nets):
+    """要放探针的网络（小写、去重、不含地）：为空时取图上有导线的全部网络；返回 (网络, 警告)。"""
+    if nets:
+        warn = ["网络 0 是地，探针跳过（恒为 0 V）"] if "0" in nets else []
+        return [n for n in dict.fromkeys(n.lower() for n in nets) if n != "0"], warn
+    wires, _ = net_wires(root)
+    return [n for n in sorted(wires) if n != "0"], []
+
+
 def run(ms14: str, nets: list, op=False, ac=None, tran=None, ac_out=None, ac_in=None, at=(), csv_dir=None,
         lib: Library | None = None) -> dict:
-    """ac = (起始频率, 终止频率, 每十倍频点数)；tran = (时长, 采样率或 None)。"""
+    """ac = (起始频率, 终止频率, 每十倍频点数)；tran = (时长, 采样率或 None)；nets 为空时测全部网络。"""
     lib = lib or Library()
-    nets = [n.lower() for n in dict.fromkeys(list(nets) + [n for n in (ac_out, ac_in) if n])]
-    if not nets:
-        raise ValueError("至少指定一个要测的网络")
     root = xmlio.load(ms14)
+    requested = list(nets) + [n for n in (ac_out, ac_in) if n]
+    nets, warnings = probe_nets(root, requested)
+    if not nets:
+        raise ValueError("指定的网络都不可探测" if requested else "图上没有连着导线的网络")
     work = Path(CONFIG["work_dir"]) / "probe"
     work.mkdir(parents=True, exist_ok=True)
     probe_file = work / Path(ms14).name          # 文件名（电路名）必须不变，探针和仪器记录靠它匹配
-    outputs = add_probes(root, [n for n in nets if n != "0"], lib, str(probe_file))
+    outputs = add_probes(root, nets, lib, str(probe_file))
     xmlio.save(root, probe_file)
     analyses = []
     if op:
@@ -255,6 +265,8 @@ def run(ms14: str, nets: list, op=False, ac=None, tran=None, ac_out=None, ac_in=
     raw = com.call({"op": "analyze", "ms14": str(probe_file), "analyses": analyses})
     by_output = {v: k for k, v in outputs.items()}
     result = {"outputs": outputs}
+    if warnings:
+        result["warnings"] = warnings
     for a in raw["results"]:
         if a["missing"]:
             result.setdefault("warnings", []).append(f"{a['type']} 分析没拿到 {a['missing']}：{a['last_error']}")
@@ -316,7 +328,8 @@ def read_raw(path) -> dict:
         raise ValueError(f"{path} 里没有 Variables 段（不是 ASCII 格式的 SPICE raw 文件）")
     names = []
     while not lines[i].startswith("Values:"):
-        names.append(lines[i].split("\t")[-1].split()[0] if "\t" in lines[i] else lines[i].split()[1])
+        fields = lines[i].split()               # 变量行：序号 名称 类型 [显示标签]，取名称
+        names.append(fields[1] if len(fields) > 1 else fields[0])
         i += 1
     values = []
     for line in lines[i + 1:]:

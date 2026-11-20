@@ -140,6 +140,13 @@ def clear(element: ET.Element) -> None:
         element.remove(child)
 
 
+def transform(el: ET.Element, x: float, y: float, translation: bool = True):
+    """对坐标应用元素的 2×3 Transformer 矩阵；translation=False 时只取旋转/缩放部分。"""
+    g = lambda k, d: float(el.get("Transformer-" + k, d))
+    return (x * g("M00", "1") + y * g("M10", "0") + (g("M20", "0") if translation else 0),
+            x * g("M01", "0") + y * g("M11", "1") + (g("M21", "0") if translation else 0))
+
+
 def find_tag(root: ET.Element, tag: str):
     return next(root.iter(tag), None)
 

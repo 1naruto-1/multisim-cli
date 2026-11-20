@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from multisim_cli import builder, check, codec, netlist, router, xmlio
+from multisim_cli import builder, check, codec, netlist, parts, router, sim, xmlio
 from multisim_cli.config import CONFIG
 from multisim_cli.parts import Library
 
@@ -136,6 +136,35 @@ def test_check_geometry():
     assert not check._seg_in_box((0, 0), (20, 0), (5, 5, 15, 15))
 
 
+def test_sim_helpers():
+    s = sim.tran_summary([0, 1, 2, 3, 4, 5], [-1, 1, -1, 1, -1, 1])
+    assert s["max"] == 1 and s["min"] == -1 and s["pp"] == 2 and s["freq"] == 0.5
+    assert sim._unwrap([170, -170]) == [170, 190]                             # 相位连续展开
+    assert sim._interp_log([10, 100], [1, 2], 10 ** 1.5) == 1.5               # 对数轴线性插值
+    ac = sim.ac_summary([10, 100, 1000], [1 + 0j, 0.5 + 0j, 0.05 + 0j], at=(50,))
+    assert ac["peak"]["f"] == 10 and ac["peak"]["dB"] == 0
+    assert len(ac["cutoff"]) == 1 and 30 < ac["cutoff"][0]["f"] < 40          # -3 dB 频率
+    assert abs(ac["at"][0]["gain"] - 0.6505) < 0.01
+
+
+def test_read_raw(tmp_path):
+    """SPICE ASCII raw：变量行是「序号 名称 类型 [标签]」，取名称；每点序号行后跟逐行单值。"""
+    raw = tmp_path / "r.raw"
+    raw.write_text(
+        "Title: x\nPlotname: Transient\nFlags: real\nNo. Variables: 3\nNo. Points: 2\n"
+        "Variables:\n\t0\ttime\ttime\tTime\n\t1\tv(vin)\tvoltage\tV(vin)\n\t2\tv(vout)\tvoltage\tV(vout)\n"
+        "Values:\n\t0\t0\n\t0.5\n\t-0.5\n\t1\t1\n\t0.6\n\t-0.4\n", encoding="utf-8")
+    v = sim.read_raw(raw)
+    assert v["time"] == [0.0, 1.0] and v["v(vin)"] == [0.5, 0.6] and v["v(vout)"] == [-0.5, -0.4]
+
+
+def test_parts_helpers():
+    assert parts.spice_pin_order("D%tA %tK .MODEL", ["A", "K"]) == ["A", "K"]
+    assert parts.spice_pin_order("X%tVS+ %tVOUT", ["VOUT", "VS+"]) == ["VS+", "VOUT"]
+    assert parts.spice_pin_order("R%t1 %t2", ["1", "2", "NC"]) == ["1", "2", "NC"]
+    assert parts.safe_name("a/b c+d.e") == "a_b_c+d.e"
+
+
 RC = {
     "netlist": "V1 vin 0 DC 0 AC 1 SIN(0 1 1k)\nR1 vin vout 1k\nC1 vout 0 0.1u\nXSC1 vin vout 0 nc1 0 nc2 OSCILLOSCOPE\n",
     "layout": {"V1": [100, 260], "R1": [250, 180], "C1": [400, 260, 90], "XSC1": [560, 140],
@@ -177,3 +206,14 @@ def test_check_catches_miswire(tmp_path):
     wire[0].set("Connect1", vin_pin)
     xmlio.save(root, r["ms14"])
     assert not check.check_file(r["ms14"])["ok"]
+
+
+@needs_library
+def test_probe_nets(tmp_path):
+    """--nets 缺省时探测全部有导线的网络；显式给 0 时跳过并告警。"""
+    spec = dict(RC, output=str(tmp_path / "rc.ms14"))
+    root = xmlio.load(builder.build(spec)["ms14"])
+    nets, warn = sim.probe_nets(root, [])
+    assert set(nets) == {"vin", "vout"} and not warn
+    nets, warn = sim.probe_nets(root, ["VIN", "0", "vout"])
+    assert nets == ["vin", "vout"] and warn

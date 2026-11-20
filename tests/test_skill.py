@@ -59,6 +59,14 @@ def test_config_unknown_key(tmp_path):
     assert r.returncode == 1 and "python_32" in json.loads(r.stdout)["error"]
 
 
+def test_usage_error_is_json(tmp_path):
+    """参数错误也要走 stdout 的 JSON 通道，agent 只看 stdout 就能拿到错误。"""
+    r = _run("parts", "fetch", home=tmp_path)
+    assert r.returncode == 1 and "需要一个参数" in json.loads(r.stdout)["error"]
+    r = _run("sim", "x.ms14", home=tmp_path)
+    assert r.returncode == 1 and "至少选一种分析" in json.loads(r.stdout)["error"]
+
+
 def test_com_executor_self_contained():
     """com.py 在 32 位解释器里按文件路径运行，不能相对导入包内其他模块。"""
     tree = ast.parse((SKILL / "scripts" / "multisim_cli" / "com.py").read_text(encoding="utf-8"))

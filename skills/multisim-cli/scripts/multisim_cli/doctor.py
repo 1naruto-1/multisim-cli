@@ -123,6 +123,8 @@ def setup(capture=False) -> dict:
     default_venv = HOME / ".venv32"
     if Path(exe).parent != default_venv / "Scripts":
         hints.append(f"python32 指向自定义路径 {exe}，setup 不会动它；请确认它是 32 位且装了 pywin32")
+    elif _python32()["ok"]:
+        steps.append({"step": "python32", "ok": True, "detail": f"{exe} 已可用，跳过重建"})
     else:
         ok = _do(steps, "create .venv32", [uv, "venv", "--clear", "--python", _UV32, str(default_venv)]) \
              and _do(steps, "install pywin32", [uv, "pip", "install", "--python", exe, "pywin32"])
