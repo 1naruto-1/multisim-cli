@@ -63,7 +63,6 @@ def call(job: dict, timeout: float = 300) -> dict:
     return result
 
 
-# ---- 以下是执行端，在 32 位 Python 子进程里按文件路径、-I 隔离模式运行 ----
 def _repair_gen_py():
     """pywin32 的 gen_py 缓存写到一半时会让后续调用全部失败；它只是缓存，坏了就删。"""
     import shutil

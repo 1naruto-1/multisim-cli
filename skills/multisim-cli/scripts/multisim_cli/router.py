@@ -196,6 +196,19 @@ def _elbow(start, end):
     return [start, (end[0], start[1]), end]
 
 
+def _join_span(e, si, esc):
+    """edge 第 si 段上允许接入的区间；引脚到逃逸点之间的引出短线不可接入。"""
+    pts = e["path"]
+    a, b = pts[si], pts[si + 1]
+    if si == 0 and e["a"][0] == "pin":
+        ea = esc[e["a"][1]]
+        a = ea if _on_segment(ea, a, b) else b
+    if si == len(pts) - 2 and e["b"][0] == "pin":
+        eb = esc[e["b"][1]]
+        b = eb if _on_segment(eb, a, b) else a
+    return a, b
+
+
 def _path_cost(path, occupied):
     """长度 + 每个拐弯 18 + 每处与其它网络交叉 90（与 A* 的代价一致）。"""
     path = simplify(path)
@@ -232,19 +245,10 @@ def route_island(conns, obstacles, boxes, occupied_other):
                 continue
             for ei, e in enumerate(edges):
                 pts = e["path"]
-                last = len(pts) - 2
                 for si in range(len(pts) - 1):
-                    a, b = pts[si], pts[si + 1]
-                    # 不接在元件引脚的引出短线上：靠引脚那一段只允许接在逃逸点之外
-                    if si == 0 and e["a"][0] == "pin":
-                        ea = esc[e["a"][1]]
-                        a = ea if _on_segment(ea, a, b) else b
-                    if si == last and e["b"][0] == "pin":
-                        eb = esc[e["b"][1]]
-                        b = eb if _on_segment(eb, a, b) else a
+                    a, b = _join_span(e, si, esc)
                     cand = _closest_on_segment(a, b, esc[p])
                     cands.setdefault(p, []).append((_manhattan(esc[p], cand), ei, si, cand))
-        # 先接离已有导线最近的引脚；在它最近的几个接入点里实际布线，取长度、拐弯、交叉代价最小的
         p = min(cands, key=lambda k: min(c[0] for c in cands[k]))
         options, seen = [], set()
         for c in sorted(cands[p]):
@@ -283,6 +287,14 @@ def route_island(conns, obstacles, boxes, occupied_other):
     return edges, junctions, fallbacks
 
 
+def _escape_corridor(pin, boxes):
+    """其它网络引脚逃逸通道占用的矩形，布线时避让。"""
+    ex, ey = pin_escape(pin, boxes)
+    px, py = float(pin["x"]), float(pin["y"])
+    return {"refdes": "__pin__", "x": min(px, ex) - 3, "y": min(py, ey) - 3,
+            "width": abs(px - ex) + 6, "height": abs(py - ey) + 6}
+
+
 def route_all(connections, boxes, labels=()):
     """connections: {网络: [引脚, ...]}，引脚 = {"x","y","refdes","direction","ground"}；labels 是标签文字框，导线绕开。
 
@@ -302,7 +314,7 @@ def route_all(connections, boxes, labels=()):
                     groups[id(g)].append(c)
             lonely = [grp for grp in groups.values() if len(grp) == 1]
             full = [grp for grp in groups.values() if len(grp) > 1] or [lonely.pop()]
-            for grp in lonely:            # 没分到引脚的接地符号并入最近的孤岛
+            for grp in lonely:
                 g = grp[0]
                 min(full, key=lambda f: min(_manhattan((g["x"], g["y"]), (c["x"], c["y"])) for c in f)).append(g)
             islands.extend((name, grp) for grp in full)
@@ -319,14 +331,8 @@ def route_all(connections, boxes, labels=()):
     for name, conns in islands:
         mine = {id(c) for c in conns}
         obstacles = list(boxes) + list(labels)
-        for other in connections.values():          # 给其它引脚的逃逸通道留出空间
-            for pin in other:
-                if id(pin) in mine:
-                    continue
-                ex, ey = pin_escape(pin, boxes)
-                px, py = float(pin["x"]), float(pin["y"])
-                obstacles.append({"refdes": "__pin__", "x": min(px, ex) - 3, "y": min(py, ey) - 3,
-                                  "width": abs(px - ex) + 6, "height": abs(py - ey) + 6})
+        obstacles += [_escape_corridor(pin, boxes) for pins in connections.values()
+                      for pin in pins if id(pin) not in mine]
         edges, junctions, fb = route_island(conns, obstacles, boxes, occupied)
         fallbacks += fb
         for e in edges:

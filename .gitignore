@@ -1,4 +1,3 @@
-# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -7,19 +6,16 @@ build/
 dist/
 *.whl
 
-# 测试与工具缓存
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
 .coverage
 htmlcov/
 
-# 虚拟环境
 .venv/
 .venv*/
 venv/
 
-# IDE / OS
 .idea/
 .vscode/
 *.swp

@@ -83,7 +83,7 @@ class Circuit:
         return list(groups.values())
 
 
-def check_file(path, expected: dict | None = None) -> dict:
+def check_file(path, expected: dict[str, set[str]] | None = None) -> dict:
     root = xmlio.load(path)
     c = Circuit(root)
     problems, warnings = [], []
@@ -99,7 +99,7 @@ def check_file(path, expected: dict | None = None) -> dict:
         parts_ = [g for g in groups if g & members]
         if net != "0" and len(parts_) > 1:
             problems.append(f"网络 {net} 在图上断成了 {len(parts_)} 段：{[sorted(g) for g in parts_]}")
-        if len(members) == 1:                    # 只接了一个引脚：一般是网络名打错了
+        if len(members) == 1:
             warnings.append(f"网络 {net} 只有一个连接点 {sorted(members)[0]}")
     if expected:
         for net, want in expected.items():
@@ -107,7 +107,6 @@ def check_file(path, expected: dict | None = None) -> dict:
             if want != have:
                 problems.append(f"网络 {net} 应连接 {sorted(want)}，文件里是 {sorted(have)}")
 
-    # 布局
     diagram = next(root.iter("CIITDiagram"), None)
     if diagram is None:
         raise ValueError("文件里没有电路图（CIITDiagram）")

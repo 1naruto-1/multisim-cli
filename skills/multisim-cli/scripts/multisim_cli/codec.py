@@ -90,7 +90,7 @@ def explode(block: bytes) -> bytes:
 
     def look(n):                                 # 预读到有效位满 n 位（不消耗），给码表查 (符号, 码长)
         nonlocal acc, nbits, bp
-        if nbits < n:                            # 一次多读几字节，减少逐字节拼接的次数
+        if nbits < n:
             chunk = buf[bp:bp + max((n - nbits + 7) >> 3, 4)]
             if not chunk:
                 raise ValueError("压缩数据损坏：位流耗尽")
@@ -169,15 +169,15 @@ def implode(data: bytes) -> bytes:
             acc >>= 8
             nacc -= 8
 
-    last = {}                       # 3 字节前缀 → 最近出现位置
+    last_pos: dict[bytes, int] = {}
     n = len(data)
     i = 0
     while i < n:
         length = 0
         if i + 3 <= n:
             key = data[i:i + 3]
-            c = last.get(key)
-            last[key] = i
+            c = last_pos.get(key)
+            last_pos[key] = i
             if c is not None and i - c <= WINDOW:
                 length = _match_len(data, c, i, min(MAX_LEN, n - i))
         if length >= 3:
@@ -186,7 +186,7 @@ def implode(data: bytes) -> bytes:
             put(DIST_CODE[d >> 6], DIST_BITS[d >> 6])
             put(d & 0x3F, 6)
             for j in range(i + 1, min(i + length, n - 2)):
-                last[data[j:j + 3]] = j
+                last_pos[data[j:j + 3]] = j
             i += length
         else:
             put(*_LIT_TOKEN[data[i]])

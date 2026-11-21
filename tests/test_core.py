@@ -81,15 +81,15 @@ def test_parse_value_strict():
 
 def test_netlist_errors():
     with pytest.raises(ValueError):
-        netlist.parse("R1 a b 1k\nR1 c d 2k")     # 位号重复
+        netlist.parse("R1 a b 1k\nR1 c d 2k")
     with pytest.raises(ValueError):
-        netlist.parse("XSC1 a b c")               # 仪器缺结尾关键字
+        netlist.parse("XSC1 a b c")
     with pytest.raises(ValueError):
-        netlist.parse("U1 GND=0 VCC=v")           # 引脚名写法缺型号
+        netlist.parse("U1 GND=0 VCC=v")
     with pytest.raises(ValueError):
-        netlist.parse("Z1 a b 1k")                # 不支持的元件
+        netlist.parse("Z1 a b 1k")
     with pytest.raises(ValueError):
-        netlist.parse("V1 a b")                   # 电源没写参数（会静默生成 0V）
+        netlist.parse("V1 a b")
 
 
 def test_strings():
@@ -109,7 +109,7 @@ def test_xml_attr_newline():
 
 def test_router_helpers():
     assert router.simplify([(0, 0), (9, 0), (18, 0), (18, 9)]) == [(0, 0), (18, 0), (18, 9)]
-    assert router.simplify([(0, 0), (9, 0), (0, 0)]) == [(0, 0)]              # 折返毛刺
+    assert router.simplify([(0, 0), (9, 0), (0, 0)]) == [(0, 0)]
     rel = router.segment_relation
     assert rel((0, 0), (9, 0), (4, -9), (4, 9)) == "crossing"
     assert rel((0, 0), (9, 0), (9, 0), (9, 9)) == "touch"
@@ -134,7 +134,7 @@ def test_route_island_tree():
 
 def test_check_geometry():
     assert check._cross((0, 0), (9, 0), (4, -9), (4, 9))
-    assert not check._cross((0, 0), (9, 0), (9, 0), (9, 9))                   # 端点相碰不算
+    assert not check._cross((0, 0), (9, 0), (9, 0), (9, 9))
     assert check._seg_in_box((0, 0), (20, 0), (5, -5, 15, 5))
     assert not check._seg_in_box((0, 0), (20, 0), (5, 5, 15, 15))
 
@@ -142,11 +142,11 @@ def test_check_geometry():
 def test_sim_helpers():
     s = sim.tran_summary([0, 1, 2, 3, 4, 5], [-1, 1, -1, 1, -1, 1])
     assert s["max"] == 1 and s["min"] == -1 and s["pp"] == 2 and s["freq"] == 0.5
-    assert sim._unwrap([170, -170]) == [170, 190]                             # 相位连续展开
-    assert sim._interp_log([10, 100], [1, 2], 10 ** 1.5) == 1.5               # 对数轴线性插值
+    assert sim._unwrap([170, -170]) == [170, 190]
+    assert sim._interp_log([10, 100], [1, 2], 10 ** 1.5) == 1.5
     ac = sim.ac_summary([10, 100, 1000], [1 + 0j, 0.5 + 0j, 0.05 + 0j], at=(50,))
     assert ac["peak"]["f"] == 10 and ac["peak"]["dB"] == 0
-    assert len(ac["cutoff"]) == 1 and 30 < ac["cutoff"][0]["f"] < 40          # -3 dB 频率
+    assert len(ac["cutoff"]) == 1 and 30 < ac["cutoff"][0]["f"] < 40
     assert abs(ac["at"][0]["gain"] - 0.6505) < 0.01
 
 
@@ -196,7 +196,6 @@ def test_build_and_check(tmp_path):
     r1 = next(c for c in info["components"] if c["refdes"] == "R1")
     assert r1["value"] == "1k" and abs(r1["pos"][0] - 250) < 9 and abs(r1["pos"][1] - 180) < 9
     assert info["instruments"]["XSC1"]["NI_EWB_TIMEBASE_SCALE_VALUE"] == "0.0005"
-    # nc1/nc2 是刻意悬空的示波器触发脚，check 以警告形式报出来而不是 problem
     assert any("nc1" in w for w in report["warnings"])
 
 
@@ -231,7 +230,7 @@ def test_models_in():
     m = netlist.models_in(text)
     assert m["2N3904"] == ".model 2N3904 NPN(IS=1e-14 BF=300)"
     assert m["MYOP"].startswith(".subckt MYOP 1 2 3") and m["MYOP"].endswith(".ends")
-    assert {i.refdes for i in netlist.parse(text)} == {"Q1"}        # .subckt 内部行不当元件
+    assert {i.refdes for i in netlist.parse(text)} == {"Q1"}
     with pytest.raises(ValueError, match=".ends"):
         netlist.models_in(".subckt X 1 2\nR1 1 2 1k\n")
 
@@ -264,8 +263,8 @@ def test_model_override_by_part_name(tmp_path):
     root = xmlio.load(r["ms14"])
     card = xmlio.unasc(next(el.get("String") for el in root.iter("CiaCString")
                             if ".SUBCKT" in (el.get("String") or "").upper()))
-    assert "E1 OUT VSM INP INN 10" in card.upper()      # 覆盖内容进了卡片
-    assert not card.lstrip().upper().startswith(".SUBCKT LM324AJ")   # 头部名字已改成内部模型名
+    assert "E1 OUT VSM INP INN 10" in card.upper()
+    assert not card.lstrip().upper().startswith(".SUBCKT LM324AJ")
 
 
 @needs_library

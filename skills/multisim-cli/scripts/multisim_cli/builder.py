@@ -15,6 +15,7 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import NamedTuple
 
 from . import netlist as nl
 from . import symbol, xmlio
@@ -23,6 +24,8 @@ from .router import route_all
 
 # Multisim 颜色是 0x00BBGGRR
 COLORS = {"red": 255, "blue": 16711680, "green": 32768, "magenta": 16711935, "orange": 33023, "black": 0}
+
+LABEL_MARGIN = 96
 
 SCOPE_KEYS = {
     "timebase": "NI_EWB_TIMEBASE_SCALE_VALUE",          # s/div
@@ -233,8 +236,9 @@ class Builder:
         self.boxes, self.labels, self.placements, self.warnings = [], [], [], []
         self.model_seq = {}
         self.instrument_states, self.refdes_items = [], []
-        self.expected = {}                           # {网络: {位号.引脚}}，自检时与文件对比
-        self._parts, self._conn_items = {}, {}       # 本次构建的元件模板缓存；符号ID → {连接器ID: 连接器项}
+        self.expected: dict[str, set[str]] = {}
+        self._parts: dict[str, ET.Element] = {}
+        self._conn_items: dict[str, dict[str, ET.Element]] = {}
         self.model_override = {k.lower(): v for k, v in (models or {}).items()}
         self.model_used = set()
 
@@ -376,7 +380,6 @@ class Builder:
         return pins
 
     def _attach_extpin(self, c):
-        """在连接点放一个图纸引脚（导线端子），并把元件符号的连接器指向它。"""
         pin_item = self.lib.struct("extpin.xml")
         xmlio.remap([pin_item], self.ids)
         p = pin_item[0]
@@ -394,7 +397,6 @@ class Builder:
             clist.append(ET.Element("Item", {"ID": c["extpin"], "Class": "CODPinComp"}))
 
     def _junction(self, jx, jy, count):
-        """在 (jx, jy) 放一个结点和 count 个成员引脚，返回成员 ID 列表。"""
         owner_item = self.lib.struct("junction_owner.xml")
         xmlio.remap([owner_item], self.ids)
         owner = owner_item[0]
@@ -445,7 +447,6 @@ class Builder:
         return wire_item
 
     def _nodetext(self, net, items, hidden):
-        """网络名标签：挂到该网络每根导线上，放在最长的水平段上方。"""
         text_item = self.lib.struct("nodetext.xml")
         xmlio.remap([text_item], self.ids)
         t = text_item[0]
@@ -488,7 +489,7 @@ class Builder:
                 wire_item = self._wire(net, node_id, endpoint(e["a"]), endpoint(e["b"]), e["path"], colors)
                 net_wire_items.setdefault(net, []).append(wire_item)
                 self.wires.setdefault(net, []).append(e["path"])
-        for net, items in net_wire_items.items():   # 每个网络一个网络名标签
+        for net, items in net_wire_items.items():
             self._nodetext(net, items, not net_names)
 
     def finish(self, instruments: dict, params_of: dict, sim_time, sheet):
@@ -534,7 +535,7 @@ class Builder:
         else:                                        # 收紧到电路范围，按 F7 时电路能占满窗口
             xs, ys = [0.0], [0.0]
             for x, y, w, h in (p["box"] for p in self.placements):
-                xs.append(x + w + 96)                # 右侧留出标签位置
+                xs.append(x + w + LABEL_MARGIN)
                 ys.append(y + h + 36)
             for paths in getattr(self, "wires", {}).values():
                 for path in paths:
@@ -565,8 +566,15 @@ def _layout_key(layout: dict, refdes: str):
     return None
 
 
-def _footprint(lib: Library, key: str):
-    """自动布局用的本地尺寸：(宽, 高, 引脚中心相对外接中心的偏移)。符号模板平移已归零。"""
+class _Footprint(NamedTuple):
+    """自动布局用的本地尺寸；pin_dx/pin_dy 是引脚中心相对外接框中心的偏移（Harvester 已把模板平移归零）。"""
+    w: float
+    h: float
+    pin_dx: float
+    pin_dy: float
+
+
+def _footprint(lib: Library, key: str) -> _Footprint:
     part = lib.load(key)
     sym = next(i for i in part.find("Items") if i.get("Class") == "CIITSymbolComp")
     box = symbol.bbox(sym) or (0, 0, 60, 60)
@@ -575,7 +583,7 @@ def _footprint(lib: Library, key: str):
     if pins:
         px = (min(p["x"] for p in pins.values()) + max(p["x"] for p in pins.values())) / 2
         py = (min(p["y"] for p in pins.values()) + max(p["y"] for p in pins.values())) / 2
-    return box[2] - box[0], box[3] - box[1], px - (box[0] + box[2]) / 2, py - (box[1] + box[3]) / 2
+    return _Footprint(box[2] - box[0], box[3] - box[1], px - (box[0] + box[2]) / 2, py - (box[1] + box[3]) / 2)
 
 
 def build(spec: dict, lib: Library | None = None) -> dict:
@@ -618,7 +626,7 @@ def build(spec: dict, lib: Library | None = None) -> dict:
             pos = _layout_key(layout, refdes)
         if pos is not None and not (isinstance(pos, (list, tuple)) and 2 <= len(pos) <= 3):
             raise ValueError(f"{inst.refdes}: layout 坐标要写成 [x, y] 或 [x, y, 角度]")
-        if pos is None:                              # 没给坐标的元件按实际宽度从左到右排，一行排不下换行
+        if pos is None:
             w, h, ox, oy = footprints.setdefault(key, _footprint(lib, key))
             if cursor_x + w / 2 > WRAP_X:
                 cursor_x, cursor_y, row_h = 150.0, cursor_y + row_h + GAP, 0.0

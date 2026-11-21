@@ -58,7 +58,7 @@ def _library():
     try:
         count = len(json.loads(index.read_text(encoding="utf-8"))) if index.is_file() else 0
     except json.JSONDecodeError:
-        count = 0                                 # 损坏的索引当没建库处理，提示 setup 重建
+        count = 0
     struct_ok = (lib / "_struct").is_dir()
     return _item("library", count > 0 and struct_ok, f"{lib}：{count} 种元件" + ("" if struct_ok else "，缺结构模板"),
                  f"{_self_cmd()} setup", "build / sim / parts")
@@ -133,9 +133,7 @@ def setup(capture=False) -> dict:
         if not ok:
             return _fail(steps, hints, "创建 .venv32 或安装 pywin32 失败")
     if capture:
-        # uv pip 能装到任意解释器；系统 Python 没有 uv 时用自带的 pip
-        pip = [uv, "pip", "install", "--python", sys.executable] if uv \
-            else [sys.executable, "-m", "pip", "install"]
+        pip = [uv, "pip", "install", "--python", sys.executable]
         _do(steps, "capture deps", [*pip, "pywin32", "pillow", "numpy", "scipy"])
     else:
         hints.append("截图命令 capture 的依赖没有装；需要截图时跑一次 `setup --capture`")

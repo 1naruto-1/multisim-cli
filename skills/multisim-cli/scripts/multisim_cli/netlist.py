@@ -17,17 +17,22 @@
 """
 import re
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 SUFFIX = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "": 1.0, "m": 1e-3, "u": 1e-6, "µ": 1e-6,
           "n": 1e-9, "p": 1e-12, "f": 1e-15}
 _NUM = re.compile(r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(meg|[tgkmuµnpf]?)[^\d\s]*$", re.I)
 
-# 仪器：网表关键字 → 元件库名称、位置写法的引脚顺序（端口名）
+class Instrument(NamedTuple):
+    keywords: set
+    part: str
+
+
 INSTRUMENTS = {
-    "XSC": ({"OSCILLOSCOPE", "SCOPE", "OSC"}, "SCOPE"),
-    "XFG": ({"FGEN", "FUNCTION_GENERATOR", "XFG"}, "FGEN"),
-    "XBP": ({"BODE", "BODE_PLOTTER", "XBP"}, "BODE"),
-    "XMM": ({"MULTIMETER", "MULMETER", "DMM"}, "MULMETER"),
+    "XSC": Instrument({"OSCILLOSCOPE", "SCOPE", "OSC"}, "SCOPE"),
+    "XFG": Instrument({"FGEN", "FUNCTION_GENERATOR", "XFG"}, "FGEN"),
+    "XBP": Instrument({"BODE", "BODE_PLOTTER", "XBP"}, "BODE"),
+    "XMM": Instrument({"MULTIMETER", "MULMETER", "DMM"}, "MULMETER"),
 }
 NODE_COUNT = {"R": 2, "C": 2, "L": 2, "V": 2, "I": 2, "D": 2, "Q": 3, "J": 3, "M": 4}
 

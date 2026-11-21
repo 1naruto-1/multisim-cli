@@ -48,7 +48,7 @@ def test_entry_runs_without_install(tmp_path):
 def test_doctor_reports(tmp_path):
     r = _run("doctor", home=tmp_path)
     report = json.loads(r.stdout)
-    assert report["home"] == str(tmp_path) and not report["ok"]        # 空的数据目录：没有元件库
+    assert report["home"] == str(tmp_path) and not report["ok"]
     lib = next(c for c in report["checks"] if c["name"] == "library")
     assert not lib["ok"] and "setup" in lib["fix"]
 

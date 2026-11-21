@@ -44,7 +44,7 @@ def _probe_point(paths, others, pins):
     if ends:
         return max(ends, key=lambda q: (q[0], -q[1]))
     cands = []
-    for path in paths:                           # 没有合适的引脚端点时退而求其次
+    for path in paths:
         for a, b in zip(path, path[1:]):
             length = abs(a[0] - b[0]) + abs(a[1] - b[1])
             if length >= 24:
@@ -74,16 +74,17 @@ def net_wires(root):
         out.setdefault(net, []).append(pts)
     instruments = {it.get("CiID") for it in by_class.get("CiComponent", ())
                    if (identity(it[0]) or ("", "", ""))[2] == "instrument"}
-    owner = {}                                   # 连接器 ID → 是否属于仪器
+    component_conns = set()
     for it in by_class.get("CIITSymbolComp", ()):
-        is_inst = it[0].get("CiComponent") in instruments
+        if it[0].get("CiComponent") in instruments:
+            continue
         for c in it.iter("Item"):
             if c.get("Class") == "CIITPinConnectorComp" and len(c):
-                owner[c.get("ID")] = is_inst
+                component_conns.add(c.get("ID"))
     pins = set()
     for it in by_class.get("CODPinComp", ()):
         link = it[0].find("ConnectList/Item")
-        if link is not None and link.get("Class") == "CIITPinConnectorComp" and owner.get(link.get("ID")) is False:
+        if link is not None and link.get("Class") == "CIITPinConnectorComp" and link.get("ID") in component_conns:
             pins.add((float(it[0].get("CenterX")), float(it[0].get("CenterY"))))
     return out, pins
 

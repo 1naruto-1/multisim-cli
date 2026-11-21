@@ -61,9 +61,9 @@ def rotate(sym_item, angle: int, relabel=False):
         return
     xs, ys = [p["x"] for p in pins.values()], [p["y"] for p in pins.values()]
     cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
-    if max(ys) - min(ys) > max(xs) - min(xs):   # 竖放：标签放右侧、左对齐
+    if max(ys) - min(ys) > max(xs) - min(xs):
         offsets, align = {"CIITSymTextCompName": (18, -9), "CIITSymTextCompValue": (18, 9)}, "0"
-    else:                                         # 横放：名字在上、数值在下，居中
+    else:
         offsets, align = {"CIITSymTextCompName": (0, -24), "CIITSymTextCompValue": (0, 15)}, "1"
     for tag, (ox, oy) in offsets.items():
         label = sym.find("./Objects/Item/" + tag)

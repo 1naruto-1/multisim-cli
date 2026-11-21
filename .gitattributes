@@ -4,7 +4,6 @@
 *.bat        text eol=crlf
 *.cmd        text eol=crlf
 
-# 二进制
 *.ms14       binary
 *.png        binary
 *.jpg        binary

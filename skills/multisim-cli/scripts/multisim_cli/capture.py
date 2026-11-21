@@ -213,11 +213,14 @@ def crop_ink(img: Image.Image, margin=40) -> Image.Image:
         return img
     x0, y0, x1, y1 = ox + cols.min(), oy + rows.min(), ox + cols.max(), oy + rows.max()
     fl, ft, fr, fb = frame_inner(img)
-    # 留白不越过图框内边；元件压到图框上时按笔迹裁，不切掉元件
-    left = max(x0 - margin, fl + 2) if x0 > fl else max(x0 - margin, 0)
-    top = max(y0 - margin, ft + 2) if y0 > ft else max(y0 - margin, 0)
-    right = min(x1 + margin, fr - 1) if x1 < fr else min(x1 + margin, img.width)
-    bottom = min(y1 + margin, fb - 1) if y1 < fb else min(y1 + margin, img.height)
+
+    def crop_axis(ink_lo, ink_hi, fr_lo, fr_hi, bound_lo, bound_hi):
+        lo = max(ink_lo - margin, fr_lo + 2) if ink_lo > fr_lo else max(ink_lo - margin, bound_lo)
+        hi = min(ink_hi + margin, fr_hi - 1) if ink_hi < fr_hi else min(ink_hi + margin, bound_hi)
+        return lo, hi
+
+    left, right = crop_axis(x0, x1, fl, fr, 0, img.width)
+    top, bottom = crop_axis(y0, y1, ft, fb, 0, img.height)
     return img.crop((left, top, right, bottom))
 
 

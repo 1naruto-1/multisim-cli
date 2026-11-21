@@ -16,7 +16,6 @@ from .config import CONFIG, PACKAGE_DIR, library_dir
 STRUCT = "_struct"
 # 示波器端口 1/4 是 A 通道 +/-，2/5 是 B 通道，3/6 是外触发；网表写法 A+ B+ A- T+ B- T-
 INSTRUMENT_PINS = {"SCOPE": ["1", "2", "4", "3", "5", "6"]}
-# 仪器端口的含义（parts show 里标出来）
 INSTRUMENT_PIN_NAMES = {
     "SCOPE": {"1": "A+", "4": "A-", "2": "B+", "5": "B-", "3": "外触发+", "6": "外触发-"},
     "FGEN": {"1": "+", "2": "COM", "3": "-"},
@@ -197,7 +196,7 @@ class Library:
         except json.JSONDecodeError as e:
             raise ValueError(f"元件库索引损坏：{self.index_path}，删掉后重跑 `parts init`") from e
         self._lower = {k.lower(): k for k in self.index}
-        self._struct_cache = {}                      # 结构模板只要进内存就复用，调用方拿到的是深拷贝
+        self._struct_cache: dict[str, ET.Element] = {}
 
     def save_index(self):
         self.path.mkdir(parents=True, exist_ok=True)
@@ -215,7 +214,7 @@ class Library:
         return xmlio.parse_text(xmlio.read(self.path / self.index[key]["file"]))
 
     def struct(self, name: str) -> ET.Element:
-        """结构模板：空白电路壳、导线、外部引脚、结点等。"""
+        """结构模板：空白电路壳、导线、外部引脚、结点等。每次返回深拷贝，调用方直接改。"""
         tree = self._struct_cache.get(name)
         if tree is None:
             self._struct_cache[name] = tree = xmlio.parse_text(xmlio.read(self.path / STRUCT / name))
@@ -274,14 +273,14 @@ def harvest_path(target: Path, lib: Library, force: bool = False, label_root: Pa
     """采集一个 .ms14 或整个目录；返回 {新增: [...], 跳过: n, 失败: [...]}。"""
     files = sorted(target.rglob("*.ms14")) if target.is_dir() else [target]
     added, skipped, failed = [], 0, []
-    # 目录采集时先单独取首选实例（每项只取指定位号），再全量采集
-    jobs = [(target / rel, {ref}) for rel, ref in PREFERRED if (target / rel).is_file()] if target.is_dir() else []
-    jobs += [(f, None) for f in files]
+    preferred = [(target / rel, {ref}) for rel, ref in PREFERRED
+                 if (target / rel).is_file()] if target.is_dir() else []
+    jobs = preferred + [(f, None) for f in files]
     cache = {}
     for f, only in jobs:
         try:
             root = cache[f] if f in cache else xmlio.load(f)   # Element 无子节点时布尔为假，不能用 or
-        except Exception as exc:          # 个别文件损坏不影响其它
+        except Exception as exc:
             failed.append(f"{f.name}: {exc}")
             continue
         if only:
