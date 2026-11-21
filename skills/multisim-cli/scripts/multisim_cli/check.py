@@ -45,7 +45,8 @@ class Circuit:
         out = {}
         for it in self.nodes.values():
             ports = it[0].find("Ports")
-            members = {self.port_label(p.get("CiID")) for p in ports or () if p.get("CiID") in self.ports}
+            members = {self.port_label(p.get("CiID")) for p in (() if ports is None else ports)
+                       if p.get("CiID") in self.ports}
             out[xmlio.unasc(it[0].get("LocalName")).lower()] = {m for m in members if not m.startswith("0.")}
         return out
 

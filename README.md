@@ -26,7 +26,7 @@ npx skills add 1naruto-1/multisim-cli
 /plugin install multisim-cli@multisim-cli
 
 # 3. 手动：从 Releases 下载 multisim-cli-<版本>.zip，解压到 skills 目录
-Expand-Archive multisim-cli-0.3.0.zip "$env:USERPROFILE\.agents\skills"
+Expand-Archive multisim-cli-0.2.0.zip "$env:USERPROFILE\.agents\skills"
 ```
 
 装好后跑一次 `python <skill 目录>\scripts\msim.py setup --capture`（或让 agent 自己跑）：自动装 32 位 Python、截图依赖并建元件库，`doctor` 可以随时复查。完整步骤见 [`references/setup.md`](skills/multisim-cli/references/setup.md)。
