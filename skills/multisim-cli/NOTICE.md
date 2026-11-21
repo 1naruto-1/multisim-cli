@@ -1,15 +1,13 @@
-# 第三方声明
+# Third-Party Notices
 
-## multisim-mcp（MIT）
+## multisim-mcp (MIT)
 
-本项目的以下部分移植或改写自 [multisim-mcp](https://github.com/yxy050208/multisim-mcp)：
-
-- `router.py` 中的引脚逃逸与直角 A* 布线（原 `orthogonal_routing.py`）
-- `xmlio.py` 中保留属性换行的 XML 读写做法（原 `native_xml.py`）
-- `builder.py` 中的符号引脚定位、RefDes 记录格式、图纸尺寸设置
-- `sim.py` 中的电压探针插入（原 `schematic_builder._add_probes`）
-- `com.py` 中的 COM 调用方式与 gen_py 缓存修复
-- `structural.py` 中的结构模板提取（原 `tools/extract_native_component_templates.py`）
+Portions of this project are ported or adapted from
+[multisim-mcp](https://github.com/yxy050208/multisim-mcp): orthogonal wire
+routing and pin escape (`router.py`), XML read/write preserving attribute
+newlines (`xmlio.py`), symbol pin placement, RefDes records and sheet sizing
+(`builder.py`), voltage probe insertion (`sim.py`), COM invocation and gen_py
+cache repair (`com.py`), and structural template extraction (`structural.py`).
 
 ```
 MIT License
@@ -35,11 +33,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## PKWare DCL 码表
+## PKWare DCL tables
 
-`codec.py` 中的哈夫曼码表是 PKWare Data Compression Library（implode/explode）格式的固定常量，与 StormLib 的 pklib 实现所用的码表相同，编解码代码为本项目自行实现。
-
-## 运行时依赖（不随本仓库分发）
-
-- [electronics-workbench-decoder](https://github.com/cinderblock/electronics-workbench-decoder)（ISC）：仅 `parts fetch` 读取 Multisim 主元件库索引时通过 Node.js 调用。
-- NI Multisim 14：元件模板库由用户本机已授权的 Multisim 示例和数据库在本地生成，存放在数据目录（默认 `%LOCALAPPDATA%\multisim-cli\parts`），不包含在本仓库和 skill 包中，也不应再分发。
+The Huffman tables in `codec.py` are fixed constants of the PKWare Data
+Compression Library (implode/explode) format, identical to those used by
+StormLib's pklib. The codec implementation itself is original.
