@@ -1,9 +1,9 @@
 """核心功能的离线测试（不需要启动 Multisim）。运行：python -m pytest tests -q"""
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
-from multisim_cli import builder, check, codec, netlist, parts, router, sim, xmlio
+from multisim_cli import builder, check, codec, config, netlist, parts, router, sim, xmlio
 from multisim_cli.config import CONFIG
 from multisim_cli.parts import Library
 
@@ -214,6 +214,18 @@ def test_library_corrupt_index(tmp_path):
     (tmp_path / "index.json").write_text("{oops", encoding="utf-8")
     with pytest.raises(ValueError, match="索引损坏"):
         parts.Library(tmp_path)
+
+
+def test_install_on_posix(monkeypatch):
+    """samples/db 是 Windows 路径，得按 Windows 语义解析：POSIX 下整条 C:\\... 是单段文件名，
+    取 parent 得 '.'，with_name 直接抛 ValueError（CI 非 Windows 矩阵踩过）。"""
+    class _Posix(PurePosixPath):
+        def is_dir(self): return False
+        def is_file(self): return False
+
+    monkeypatch.setattr(config, "Path", _Posix)
+    exe, samples, db = config._install()
+    assert exe.endswith("multisim.exe") and samples.endswith("samples") and db.endswith("MSCOMP_S.PRD")
 
 
 def test_cli_parts_list_empty(tmp_path, monkeypatch, capsys):

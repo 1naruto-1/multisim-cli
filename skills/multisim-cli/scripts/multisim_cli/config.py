@@ -6,7 +6,7 @@ skill 目录只放代码和文档（升级、重装时整体替换）；元件�
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 
@@ -34,11 +34,12 @@ def _install() -> tuple[str, str, str]:
         exe = r"C:\Program Files (x86)\National Instruments\Circuit Design Suite 14.0\multisim.exe"
     m = re.search(r"Circuit Design Suite ([\d.]+)", exe)
     version = m.group(1) if m else "14.0"
-    samples = Path(rf"C:\Users\Public\Documents\National Instruments\Circuit Design Suite {version}\samples")
-    if not samples.is_dir():
+    # 这些是 Windows 路径，与宿主平台无关：必须用 PureWindowsPath 解析，否则 POSIX 上整串是单段文件名
+    samples = PureWindowsPath(rf"C:\Users\Public\Documents\National Instruments\Circuit Design Suite {version}\samples")
+    if not os.path.isdir(str(samples)):
         samples = samples.parent.with_name("Circuit Design Suite 14.0") / "samples"
-    db = Path(rf"C:\ProgramData\National Instruments\Circuit Design Suite\{version}\database\MSCOMP_S.PRD")
-    if not db.is_file():
+    db = PureWindowsPath(rf"C:\ProgramData\National Instruments\Circuit Design Suite\{version}\database\MSCOMP_S.PRD")
+    if not os.path.isfile(str(db)):
         db = db.parent.parent.with_name("14.0") / "database" / "MSCOMP_S.PRD"
     return exe, str(samples), str(db)
 
