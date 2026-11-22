@@ -1,4 +1,4 @@
-# multisim-cli
+# Multisim-CLI
 
 用文字控制 NI Multisim 14 的 Agent Skill 兼命令行工具：按网表和坐标生成可编辑的 `.ms14` 电路，自检连线，用 Multisim 自己的仿真引擎取数，打开 Multisim 截取真实的示波器、波特图仪面板。
 
@@ -73,4 +73,4 @@ uv run python tools/package.py     # 校验 SKILL.md 并打包 dist/multisim-cli
 
 ## 许可
 
-MIT，见 `LICENSE`。部分代码移植自 multisim-mcp（MIT），见 [`NOTICE.md`](skills/multisim-cli/NOTICE.md)。
+MIT，见 `LICENSE`；部分代码移植自 multisim-mcp（MIT），见 [`NOTICE.md`](skills/multisim-cli/NOTICE.md)。

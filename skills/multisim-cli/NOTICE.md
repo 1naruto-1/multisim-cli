@@ -2,12 +2,13 @@
 
 ## multisim-mcp (MIT)
 
-Portions of this project are ported or adapted from
-[multisim-mcp](https://github.com/yxy050208/multisim-mcp): orthogonal wire
-routing and pin escape (`router.py`), XML read/write preserving attribute
-newlines (`xmlio.py`), symbol pin placement, RefDes records and sheet sizing
-(`builder.py`), voltage probe insertion (`sim.py`), COM invocation and gen_py
-cache repair (`com.py`), and structural template extraction (`structural.py`).
+Portions of this project are ported or adapted from [multisim-mcp](https://github.com/yxy050208/multisim-mcp):  
+- Orthogonal wire routing and pin escape (`router.py`)
+-  XML read/write preserving attribute newlines (`xmlio.py`)
+-  Symbol pin placement, RefDes records and sheet sizing (`builder.py`)
+-   Voltage probe insertion (`sim.py`)
+-   COM invocation and gen_py cache repair (`com.py`)
+-   Structural template extraction (`structural.py`)
 
 ```
 MIT License
@@ -35,6 +36,4 @@ SOFTWARE.
 
 ## PKWare DCL tables
 
-The Huffman tables in `codec.py` are fixed constants of the PKWare Data
-Compression Library (implode/explode) format, identical to those used by
-StormLib's pklib. The codec implementation itself is original.
+The Huffman tables in `codec.py` are fixed constants of the PKWare Data Compression Library (implode/explode) format, identical to those used by StormLib's pklib. The codec implementation itself is original.
