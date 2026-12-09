@@ -304,3 +304,132 @@ def test_probe_nets(tmp_path):
     assert set(nets) == {"vin", "vout"} and not warn
     nets, warn = sim.probe_nets(root, ["VIN", "0", "vout"])
     assert nets == ["vin", "vout"] and warn
+
+
+def test_codec_rejects_bad_container():
+    data = codec.encode(b"abc")
+    assert codec.decode(data) == b"abc"
+    with pytest.raises(ValueError, match="截断|无效"):
+        codec.decode(data[:-1])
+    with pytest.raises(ValueError, match="末尾多出"):
+        codec.decode(data + b"x")
+    with pytest.raises(ValueError, match="DCL Implode"):
+        codec.explode(b"")
+
+
+def test_eng_normalized():
+    assert builder.eng(999_999) == "1M" and builder.eng(-999_999) == "-1M"
+    assert builder.eng(999_949) == "999.9k" and builder.eng(0.0001) == "100µ"
+
+
+def test_netlist_rejects_ambiguous_input():
+    for text in (
+        "V1 a 0 SIN(0 1 1k) PULSE(0 1 0 1u 1u 1m 2m)",
+        "V1 a 0 SIN(0 1 1k 0 0 0 9)",
+        "R1 a b 1k EXTRA MORE",
+        "XFG1 a 0 b FGEN WAVE",
+        "U1 LM555CN GND=0 GND=1",
+    ):
+        with pytest.raises(ValueError):
+            netlist.parse(text)
+
+
+def test_ac_summary_exact_cutoff():
+    level = 1 / 2 ** 0.5
+    ac = sim.ac_summary([10, 20, 40], [1 + 0j, level + 0j, 0.1 + 0j])
+    assert ac["cutoff"][0]["f"] == 20
+
+
+def test_tran_summary_interpolated_frequency():
+    import math
+    t = [i * 0.01 for i in range(400)]
+    v = [math.sin(2 * math.pi * x + 0.2) for x in t]
+    assert abs(sim.tran_summary(t, v)["freq"] - 1) < 0.01
+
+
+def test_tran_summary_time_weighted_on_irregular_grid():
+    """自适应步长下按采样点平均会把密集区间重复计权。"""
+    s = sim.tran_summary([0, 2, 3], [0, 0, 3])
+    assert s["mean"] == 0.5
+    assert s["rms"] == 1
+
+
+def test_tran_summary_rejects_bad_time_axis():
+    for t in ([0, 0], [0, 1, 0.5], [0, float("nan")], [0, float("inf")]):
+        with pytest.raises(ValueError, match="时间"):
+            sim.tran_summary(t, [0] * len(t))
+    with pytest.raises(ValueError, match="电压"):
+        sim.tran_summary([0, 1], [0, float("nan")])
+
+
+def test_tran_summary_single_point():
+    s = sim.tran_summary([2], [-3])
+    assert s["mean"] == -3 and s["rms"] == 3 and s["freq"] is None
+
+
+def test_library_load_returns_independent_copy(tmp_path):
+    import json
+    (tmp_path / "index.json").write_text(json.dumps({"X": {"file": "x.xml"}}), encoding="utf-8")
+    (tmp_path / "x.xml").write_text("<Part><Items/></Part>", encoding="utf-8")
+    lib = parts.Library(tmp_path)
+    first = lib.load("X")
+    first.set("Changed", "1")
+    assert lib.load("X").get("Changed") is None
+
+
+def test_library_normalizes_inline_model_cards(tmp_path):
+    """Multisim 会把粘在器件卡后的 .model 当成函数，采集模板加载时先分行。"""
+    import json
+    (tmp_path / "index.json").write_text(json.dumps({"SWB": {"file": "swb.xml"}}), encoding="utf-8")
+    (tmp_path / "swb.xml").write_text(
+        '<Part><Items><Item><CiaSpiceTmpltExprt String="s%p a b smdl%p .model smdl%p SW() X1 a b SUB .SUBCKT SUB a b"/></Item></Items></Part>',
+        encoding="utf-8")
+    template = parts.Library(tmp_path).load("SWB").find(".//CiaSpiceTmpltExprt")
+    assert template.get("String") == "s%p a b smdl%p\n.model smdl%p SW() X1 a b SUB\n.SUBCKT SUB a b"
+    assert ".model smdl%p" in (tmp_path / "swb.xml").read_text(encoding="utf-8")
+    assert "\n.model" not in (tmp_path / "swb.xml").read_text(encoding="utf-8")
+
+
+def _reference_bitstream(tokens):
+    out = bytearray(b"\x01\x06")
+    acc = nbits = 0
+    for code, bits in tokens:
+        acc |= code << nbits
+        nbits += bits
+        while nbits >= 8:
+            out.append(acc & 0xFF)
+            acc >>= 8
+            nbits -= 8
+    if nbits:
+        out.append(acc & 0xFF)
+    return bytes(out)
+
+
+def test_implode_bitstream_matches_independent_writer():
+    literal_only = b"abcdefg"
+    tokens = [codec._LIT_TOKEN[b] for b in literal_only] + [codec._LEN_TOKEN[519]]
+    assert codec.implode(literal_only) == _reference_bitstream(tokens)
+
+    repeated = b"abcabc"
+    tokens = [codec._LIT_TOKEN[b] for b in b"abc"]
+    tokens += [codec._LEN_TOKEN[3], codec._DIST_TOKEN[2], codec._LEN_TOKEN[519]]
+    assert codec.implode(repeated) == _reference_bitstream(tokens)
+
+
+def test_python32_probe_failure_is_reported(tmp_path, monkeypatch):
+    import subprocess
+    from multisim_cli import doctor
+    exe = tmp_path / "python.exe"
+    exe.write_text("", encoding="utf-8")
+    monkeypatch.setitem(doctor.CONFIG, "python32", str(exe))
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs.get("timeout"))
+
+    monkeypatch.setattr(doctor.subprocess, "run", timeout)
+    row = doctor._python32()
+    assert row["ok"] is False and "无法运行" in row["detail"]
+
+
+def test_length_lookup_covers_every_match_prefix():
+    assert all(entry is not None for entry in codec._LEN_FULL[1::2])

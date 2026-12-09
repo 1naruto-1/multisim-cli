@@ -28,6 +28,7 @@ Multisim 的 .ms14 里，一个元件由好几个对象组成：电气元件（C
 ## 内部机制（排查问题时看）
 
 - **.ms14 编解码**：`codec.py` 纯 Python 实现（PKWare DCL implode），解出的 XML 与官方解码器一致；XML 读写对 133 个官方示例逐字节还原。不再依赖 Node。
+- **采集模板**：加载时会把粘在器件卡同一行的 `.model`/`.subckt` 自动分行，避免 Multisim 把模型调用误解析成函数而丢掉元件；不会改写库里的原始 XML。
 - **COM**：Multisim 14 的自动化接口只能被 32 位进程调用；每个任务起一个 32 位子进程（隔离模式按文件路径运行 `com.py`，只用标准库和 pywin32）：连接（自动启动隐藏的 Multisim，约 3 秒）→ 执行 → 断开（实例退出）。`ReportNetlist` 和不兼容的 `ReplaceComponent` 会让进程崩溃，工具不调用前者，后者失败后自动清理残留实例。
 - **仿真取数**：在要测的网络上放电压探针，另存到 `work_dir\probe\`（文件名必须与原文件相同），再用 COM 做 DoDCOperatingPoint / DoACSweep / RunSimulation。探针要放在元件引脚处的导线端点上，放在结点或仪器端子上会被 Multisim 丢掉。
 - **自检**：`check` 不依赖 Multisim，按导线和结点的图形连接把引脚分组，与电气网络逐一对比。

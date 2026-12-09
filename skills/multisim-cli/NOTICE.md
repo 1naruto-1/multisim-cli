@@ -6,7 +6,8 @@ Portions of this project are ported or adapted from [multisim-mcp](https://githu
 - Orthogonal wire routing and pin escape (`router.py`)
 -  XML read/write preserving attribute newlines (`xmlio.py`)
 -  Symbol pin placement, RefDes records and sheet sizing (`builder.py`)
--   Voltage probe insertion (`sim.py`)
+-   Voltage probe insertion and time-weighted transient statistics (`sim.py`)
+-   Inline model-card normalization (`parts.py`)
 -   COM invocation and gen_py cache repair (`com.py`)
 -   Structural template extraction (`structural.py`)
 

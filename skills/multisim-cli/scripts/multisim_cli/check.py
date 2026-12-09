@@ -84,7 +84,11 @@ class Circuit:
 
 
 def check_file(path, expected: dict[str, set[str]] | None = None) -> dict:
-    root = xmlio.load(path)
+    return check_root(xmlio.load(path), expected)
+
+
+def check_root(root, expected: dict[str, set[str]] | None = None) -> dict:
+    """检查已经解析的电路根元素；check_file 之外再解码一次只会浪费生成后自检的时间。"""
     c = Circuit(root)
     problems, warnings = [], []
     nets = c.electrical_nets()

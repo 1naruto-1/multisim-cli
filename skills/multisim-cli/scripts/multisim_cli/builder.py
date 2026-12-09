@@ -73,6 +73,10 @@ def eng(value: float, micro="µ") -> str:
     exp = max(-15, min(12, exp))
     mant = value / 10 ** exp
     text = f"{mant:.4g}"
+    if abs(float(text)) >= 1000 and exp < 12:      # 999999 → 1M，而不是 1000k
+        exp += 3
+        mant /= 1000
+        text = f"{mant:.4g}"
     prefix = {-15: "f", -12: "p", -9: "n", -6: micro, -3: "m", 0: "", 3: "k", 6: "M", 9: "G", 12: "T"}[exp]
     return text + prefix
 
@@ -627,7 +631,10 @@ def build(spec: dict, lib: Library | None = None) -> dict:
         if pos is not None and not (isinstance(pos, (list, tuple)) and 2 <= len(pos) <= 3):
             raise ValueError(f"{inst.refdes}: layout 坐标要写成 [x, y] 或 [x, y, 角度]")
         if pos is None:
-            w, h, ox, oy = footprints.setdefault(key, _footprint(lib, key))
+            footprint = footprints.get(key)
+            if footprint is None:
+                footprint = footprints[key] = _footprint(lib, key)
+            w, h, ox, oy = footprint
             if cursor_x + w / 2 > WRAP_X:
                 cursor_x, cursor_y, row_h = 150.0, cursor_y + row_h + GAP, 0.0
             pos = [cursor_x + w / 2 + ox, cursor_y + h / 2 + oy]
@@ -669,7 +676,7 @@ def build(spec: dict, lib: Library | None = None) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     xmlio.save(b.root, out)
     return {"ms14": str(out), "sim_time": sim_time, "sweep": sweep, "placements": b.placements,
-            "wires": b.wires, "boxes": b.boxes, "warnings": b.warnings, "expected": b.expected}
+            "wires": b.wires, "boxes": b.boxes, "warnings": b.warnings, "expected": b.expected, "root": b.root}
 
 
 def set_sim_time(ms14, sim_time: float):

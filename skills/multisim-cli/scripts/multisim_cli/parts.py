@@ -71,6 +71,17 @@ def safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.+\-]", "_", name)
 
 
+_INLINE_MODEL_CARD = re.compile(r"(?<=\S)[ \t]+(\.(?:model|subckt)\b)", re.IGNORECASE)
+
+
+def _normalize_inline_model_cards(part: ET.Element) -> None:
+    """把粘在器件卡后的模型卡分行，避免 Multisim 将模型名当作函数解析。"""
+    for template in part.iter("CiaSpiceTmpltExprt"):
+        text = template.get("String")
+        if text:
+            template.set("String", _INLINE_MODEL_CARD.sub(r"\n\1", text))
+
+
 def spice_template(comp) -> str:
     t = next(comp.iter("CiaSpiceTmpltExprt"), None)
     return _s(t.get("String")) if t is not None else ""
@@ -197,6 +208,7 @@ class Library:
             raise ValueError(f"元件库索引损坏：{self.index_path}，删掉后重跑 `parts init`") from e
         self._lower = {k.lower(): k for k in self.index}
         self._struct_cache: dict[str, ET.Element] = {}
+        self._part_cache: dict[str, ET.Element] = {}
 
     def save_index(self):
         self.path.mkdir(parents=True, exist_ok=True)
@@ -211,7 +223,12 @@ class Library:
         if key is None:
             raise KeyError(f"元件库里没有 {name!r}；用 `multisim-cli parts list {name[:4]}` 查找，"
                            f"或在 Multisim 里放一个该元件、保存后执行 `multisim-cli parts harvest 文件.ms14`")
-        return xmlio.parse_text(xmlio.read(self.path / self.index[key]["file"]))
+        part = self._part_cache.get(key)
+        if part is None:
+            part = xmlio.parse_text(xmlio.read(self.path / self.index[key]["file"]))
+            _normalize_inline_model_cards(part)
+            self._part_cache[key] = part
+        return xmlio.deepcopy(part)
 
     def struct(self, name: str) -> ET.Element:
         """结构模板：空白电路壳、导线、外部引脚、结点等。每次返回深拷贝，调用方直接改。"""
@@ -230,6 +247,7 @@ class Library:
         rel = f"{safe_name(name)}.xml"
         self.path.mkdir(parents=True, exist_ok=True)
         xmlio.write(self.path / rel, xmlio.to_text(part))
+        self._part_cache.pop(name, None)
         info["file"] = rel
         self.index[name] = info
         self._lower[name.lower()] = name

@@ -76,7 +76,7 @@ def cmd_build(a):
     from . import builder, check, com
     spec = json.loads(Path(a.spec).read_text(encoding="utf-8"))
     r = builder.build(spec)
-    report = check.check_file(r["ms14"], r.get("expected"))
+    report = check.check_root(r["root"], r.get("expected"))
     out = {"ms14": r["ms14"], "sim_time": r["sim_time"], "warnings": r["warnings"] + report["warnings"],
            "problems": report["problems"], "placements": {p["refdes"]: p["box"] for p in r["placements"]}}
     if a.preview:

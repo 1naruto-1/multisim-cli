@@ -13,7 +13,7 @@ python <本 skill 目录>/scripts/msim.py <命令> ...
 
 下文的 `msim` 都指这条命令（用户 pip 安装过时也可以直接写 `multisim-cli <命令>`）。
 
-**第一次用、或任何命令报环境错误时，先跑 `msim doctor`**：逐项检查 Multisim、32 位 Python、截图依赖、元件库，缺什么看各项的 `fix`。绝大多数问题征得用户同意后跑 `msim setup`（截图依赖加 `--capture`）就能修好——它只往数据目录里装东西，不动系统 Python；装完再跑一次 `doctor` 确认。细节和路径配置见 `references/setup.md`。
+**第一次用、或任何命令报环境错误时，先跑 `msim doctor`**：逐项检查 Multisim、32 位 Python、截图依赖、元件库，缺什么看各项的 `fix`。绝大多数问题征得用户同意后跑 `msim setup`（截图依赖加 `--capture`）就能修好——除 `--capture` 会把截图包装进当前 Python 外，它只往数据目录里装东西，不动系统 Python；装完再跑一次 `doctor` 确认。细节和路径配置见 `references/setup.md`。
 
 ## 硬性原则
 
@@ -21,6 +21,7 @@ python <本 skill 目录>/scripts/msim.py <命令> ...
 - **数值来自真实仿真**：`sim` 用的是 Multisim 自己的网表和元件模型，结果可以直接引用；不要用估算冒充仿真值。
 - `capture` 运行期间 Multisim 会弹到前台，**事先提醒用户约一分钟内不要动鼠标键盘**。它只会关闭自己启动的 Multisim，用户已经打开的同名电路会被复用、不会被关掉。
 - 生成的 `.ms14` 文件名只能用英文、数字、下划线、短横线（仪器预设和探针靠文件名匹配）；所在目录可以有中文。
+- 网表参数必须完整：多余参数、冲突的 `SIN`/`PULSE`、残缺的仪器 `名称=值` 会直接报错，不会靠猜继续生成。
 
 ## 命令速查
 

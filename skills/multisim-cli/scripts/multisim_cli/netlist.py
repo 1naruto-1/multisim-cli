@@ -87,16 +87,20 @@ def _source(rest: str, refdes: str) -> dict:
     if not text:
         raise ValueError(f"{refdes}: 电源要写明参数，如 `DC 12` / `DC 0 AC 1 SIN(0 1 1k)` / `PULSE(0 5 0 1u 1u 1m 2m)`")
     out = {"type": "dc", "dc": 0.0, "ac": None}
-    m = re.search(r"(?i)\bsin\s*\(([^)]*)\)", text)
+    sin = re.search(r"(?i)\bsin\s*\(([^)]*)\)", text)
+    pulse = re.search(r"(?i)\bpulse\s*\(([^)]*)\)", text)
+    if sin and pulse:
+        raise ValueError(f"{refdes}: SIN 和 PULSE 只能选一种")
+    m = sin
     if m:
         args = [parse_value(a) for a in m.group(1).replace(",", " ").split()]
-        if len(args) < 3:
-            raise ValueError(f"{refdes}: SIN 至少要 (偏置 峰值 频率)")
+        if not 3 <= len(args) <= 6:
+            raise ValueError(f"{refdes}: SIN 需要 3..6 个参数 (偏置 峰值 频率 [延时 [阻尼 [相位]]])")
         out.update(type="sin", offset=args[0], amplitude=args[1], freq=args[2],
                    delay=args[3] if len(args) > 3 else 0.0, damping=args[4] if len(args) > 4 else 0.0,
                    phase=args[5] if len(args) > 5 else 0.0)
         text = text[:m.start()] + text[m.end():]
-    m = re.search(r"(?i)\bpulse\s*\(([^)]*)\)", text)
+    m = pulse
     if m:
         args = [parse_value(a) for a in m.group(1).replace(",", " ").split()]
         if len(args) != 7:
@@ -169,7 +173,9 @@ def parse(text: str) -> list[Instance]:
             inst.part = part
             inst.nets = [net_name(t) for t in tokens[1:idx]]
             for t in tokens[idx + 1:]:
-                k, _, v = t.partition("=")
+                k, sep, v = t.partition("=")
+                if not sep or not k or v == "":
+                    raise ValueError(f"{ref}: 仪器参数要写成 名称=值，收到 {t!r}")
                 inst.params[k.upper()] = v
         elif key[0] in "RCL" and not key.startswith("LED"):
             if len(tokens) < 4:
@@ -178,6 +184,8 @@ def parse(text: str) -> list[Instance]:
             inst.nets = [net_name(t) for t in tokens[1:3]]
             inst.value = tokens[3]
             parse_value(inst.value)
+            if len(tokens) > 5:
+                raise ValueError(f"{ref}: 数值后最多再跟一个库元件名，多余参数 {' '.join(tokens[5:])!r}")
             if len(tokens) > 4:
                 inst.part = tokens[4]          # 指定库元件，例如电解电容
         elif key[0] in "VI":
@@ -206,6 +214,8 @@ def parse(text: str) -> list[Instance]:
                 for t in body:
                     if "=" in t:
                         pin, _, net = t.partition("=")
+                        if pin in inst.named:
+                            raise ValueError(f"{ref}: 引脚 {pin} 重复连接")
                         inst.named[pin] = net_name(net)
             else:
                 if len(body) < 2:

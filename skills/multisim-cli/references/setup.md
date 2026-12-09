@@ -1,6 +1,6 @@
 # 安装与配置
 
-`msim doctor` 逐项检查下面这些条件；绝大多数缺失跑 `msim setup` 就能修好（截图依赖加 `--capture`）。`setup` 只往数据目录里装东西，不动系统 Python；每一步的结果在输出的 `steps` 里。本文说明每一项是什么、为什么需要。
+`msim doctor` 逐项检查下面这些条件；绝大多数缺失跑 `msim setup` 就能修好（截图依赖加 `--capture`）。除 `--capture` 会把截图包装进当前 Python 外，`setup` 只往数据目录里装东西，不动系统 Python；每一步的结果在输出的 `steps` 里。本文说明每一项是什么、为什么需要。
 
 ## 需要什么
 

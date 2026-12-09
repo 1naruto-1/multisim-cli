@@ -1,4 +1,4 @@
-"""环境自检：逐项检查本机条件，不满足的给出修复命令。只读，不改动任何东西。"""
+"""环境自检与安装；检查只读。除 --capture 的截图包外，setup 只在数据目录里装东西。"""
 import importlib.util
 import json
 import os
@@ -35,7 +35,10 @@ def _python32():
     if not Path(exe).is_file():
         return _item("python32", False, f"不存在：{exe}", _SETUP, need)
     probe = "import struct, win32com.client; print(struct.calcsize('P') * 8)"
-    r = subprocess.run([exe, "-I", "-c", probe], capture_output=True, text=True, timeout=60)
+    try:
+        r = subprocess.run([exe, "-I", "-c", probe], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return _item("python32", False, f"{exe} 无法运行：{exc}", _SETUP, need)
     if r.returncode != 0:
         return _item("python32", False, f"{exe} 里导入 pywin32 失败：{r.stderr.strip()[-200:]}",
                      _SETUP, need)
