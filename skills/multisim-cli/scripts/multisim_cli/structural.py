@@ -7,6 +7,7 @@
 from pathlib import Path
 
 from . import xmlio
+from .schematic import iter_object_items, main_diagram
 
 RLC_SAMPLE = "LabVIEW Multisim API Toolkit/RLC Values/RLC Values.ms14"
 PROBE_SAMPLE = "Analog/SpeechFilter.ms14"
@@ -14,8 +15,8 @@ SIMSTATE_SAMPLE = "Non-InvertingOpAmp.ms14"     # 取它的仿真设置（含交
 
 
 def _first(root, cls, pred):
-    for item in root.iter("Item"):
-        if item.get("Class") == cls and len(item) and pred(item[0]):
+    for item in iter_object_items(root, cls):
+        if pred(item[0]):
             return xmlio.deepcopy(item)
     raise ValueError(f"示例里找不到 {cls} 结构模板")
 
@@ -36,27 +37,23 @@ def _pin(mobility, connect_class, minimum=1):
 
 
 def shell_from_blank(blank: Path) -> "xmlio.ET.Element":
-    """清空空白电路里的容器，得到电路壳。"""
+    """清空空白电路里的容器，得到电路壳。无主图的输入静默跳过（本机新建的空白电路一定有主图）。"""
     root = xmlio.load(blank)
-    for diagram in root.iter("CIITDiagram"):
-        elements = diagram.find("./Elements")
-        composite = diagram.find("./Components/CODComposite")
-        if elements is None or composite is None:
-            continue
-        circuit_item = next((c for c in elements if c.get("Class") == "CiCircuit"), None)
-        if circuit_item is None:
-            continue
+    try:
+        main = main_diagram(root)
+    except ValueError:
+        pass
+    else:
         for name in ("Objects", "ReferencedComponents"):
-            if composite.find(name) is not None:
-                xmlio.clear(composite.find(name))
-        for child in list(elements):
-            if child is not circuit_item:
-                elements.remove(child)
+            if main.composite.find(name) is not None:
+                xmlio.clear(main.composite.find(name))
+        for child in list(main.elements):
+            if child is not main.circuit_item:
+                main.elements.remove(child)
         for name in ("Nodes", "Components", "ProbeExts"):
-            node = circuit_item.find(f"./CiCircuit/{name}")
+            node = main.circuit_item.find(f"./CiCircuit/{name}")
             if node is not None:
                 xmlio.clear(node)
-        break
     for tag in ("InstrumentsData", "CIRToInfoMap", "TriggerSet"):
         for node in root.iter(tag):
             xmlio.clear(node)

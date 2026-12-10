@@ -13,7 +13,8 @@ from pathlib import Path
 
 from . import com, xmlio
 from .config import CONFIG
-from .parts import Library, identity
+from .parts import Library
+from .schematic import Schematic, main_diagram
 
 
 def _blocked(point, paths):
@@ -56,50 +57,15 @@ def _probe_point(paths, others, pins):
     return None
 
 
-def net_wires(root):
-    """返回 ({网络名: [导线折线, ...]}, 元件引脚坐标集合)；仪器端子和结点不算元件引脚。"""
-    by_class = {}
-    for it in root.iter("Item"):
-        if len(it):
-            by_class.setdefault(it.get("Class"), []).append(it)
-    names = {it.get("CiID"): xmlio.unasc(it[0].get("LocalName")).lower()
-             for it in by_class.get("CiNode", ())}
-    out = {}
-    for it in by_class.get("CIITLinkComp", ()):
-        w = it[0]
-        net = names.get(w.get("Node"))
-        if net is None:
-            continue
-        pts = [(float(p.get("X")), float(p.get("Y"))) for p in w.find("Points")]
-        out.setdefault(net, []).append(pts)
-    instruments = {it.get("CiID") for it in by_class.get("CiComponent", ())
-                   if (identity(it[0]) or ("", "", ""))[2] == "instrument"}
-    component_conns = set()
-    for it in by_class.get("CIITSymbolComp", ()):
-        if it[0].get("CiComponent") in instruments:
-            continue
-        for c in it.iter("Item"):
-            if c.get("Class") == "CIITPinConnectorComp" and len(c):
-                component_conns.add(c.get("ID"))
-    pins = set()
-    for it in by_class.get("CODPinComp", ()):
-        link = it[0].find("ConnectList/Item")
-        if link is not None and link.get("Class") == "CIITPinConnectorComp" and link.get("ID") in component_conns:
-            pins.add((float(it[0].get("CenterX")), float(it[0].get("CenterY"))))
-    return out, pins
-
-
 def add_probes(root, nets, lib: Library, ms14_path: str) -> dict:
     """在指定网络上放电压探针，返回 {网络: 输出变量名}。"""
-    wires, pins = net_wires(root)
-    diagram = next((d for d in root.iter("CIITDiagram") if d.find("./Elements") is not None
-                    and any(c.get("Class") == "CiCircuit" for c in d.find("./Elements"))), None)
-    if diagram is None:
-        raise ValueError("文件里没有电路图，无法放探针")
-    composite = diagram.find("./Components/CODComposite")
-    elements = diagram.find("./Elements")
-    circuit_item = next(c for c in elements if c.get("Class") == "CiCircuit")
-    objects = composite.find("Objects")
+    sch = Schematic(root)
+    wires = sch.wire_paths()
+    pins = sch.wired_pin_points(include_instruments=False)
+    main = main_diagram(root)
+    circuit_item = main.circuit_item
+    objects = main.composite.find("Objects")
+    elements = main.elements
     probe_exts = circuit_item[0].find("ProbeExts")
     data = xmlio.find_tag(root, "InstrumentsData")
     container = xmlio.find_tag(root, "RefDesInfoContainer")
@@ -254,7 +220,7 @@ def probe_nets(root, nets):
     if nets:
         warn = ["网络 0 是地，探针跳过（恒为 0 V）"] if "0" in nets else []
         return [n for n in dict.fromkeys(n.lower() for n in nets) if n != "0"], warn
-    wires, _ = net_wires(root)
+    wires = Schematic(root).wire_paths()
     return [n for n in sorted(wires) if n != "0"], []
 
 

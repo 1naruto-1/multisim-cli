@@ -8,7 +8,7 @@ import re
 from collections import defaultdict
 
 from . import symbol, xmlio
-from .parts import identity
+from .schematic import Schematic, identity
 
 
 def _ref_key(text: str):
@@ -16,21 +16,8 @@ def _ref_key(text: str):
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", text)]
 
 
-class Circuit:
-    """.ms14 的只读视图：元件、端口、网络、导线和图形连通关系。"""
-
-    def __init__(self, root):
-        self.root = root
-        self.items = {}
-        for it in root.iter("Item"):
-            key = it.get("CiID") or it.get("ID")
-            if key and len(it):
-                self.items[key] = it
-        self.comps = {k: it for k, it in self.items.items() if it.get("Class") == "CiComponent"}
-        self.ports = {k: it for k, it in self.items.items() if it.get("Class") == "CiPort"}
-        self.nodes = {k: it for k, it in self.items.items() if it.get("Class") == "CiNode"}
-        self.symbols = {k: it for k, it in self.items.items() if it.get("Class") == "CIITSymbolComp"}
-        self.wires = {k: it for k, it in self.items.items() if it.get("Class") == "CIITLinkComp"}
+class Circuit(Schematic):
+    """.ms14 的只读视图：在 Schematic 索引上再加网络归属和图形连通关系。"""
 
     def comp_name(self, comp_id):
         it = self.comps.get(comp_id)
@@ -64,21 +51,18 @@ class Circuit:
         def union(a, b):
             parent[find(a)] = find(b)
 
-        connector_port = {}
-        for sym in self.symbols.values():
-            for pin_item in sym[0].findall("./Objects/Item[@Class='CIITPinSymbolComp']"):
-                conn = pin_item.find("./CIITPinSymbolComp/Objects/Item[@Class='CIITPinConnectorComp']")
-                if conn is not None:
-                    connector_port[conn.get("ID")] = pin_item[0].get("PortID")
+        connector_port = self.pin_connector_ports()
         for key, it in self.items.items():
             if it.get("Class") == "CODPinComp":
                 for link in it[0].findall("ConnectList/Item"):
-                    union(key, link.get("ID"))
+                    if link.get("ID"):
+                        union(key, link.get("ID"))
         for w in self.wires.values():
-            union(w[0].get("Connect1"), w[0].get("Connect2"))
+            if w[0].get("Connect1") and w[0].get("Connect2"):
+                union(w[0].get("Connect1"), w[0].get("Connect2"))
         groups = defaultdict(set)
         for conn, port_id in connector_port.items():
-            if port_id in self.ports and conn in parent:
+            if conn and port_id in self.ports and conn in parent:
                 groups[find(conn)].add(self.port_label(port_id))
         return list(groups.values())
 
@@ -192,7 +176,7 @@ def inspect(path) -> dict:
         name = xmlio.unasc(comp.get("LocalName"))
         if ident is None:
             continue
-        sym = c.symbols.get(comp.get("SymCompID") or "")
+        sym = c.symbol_item_for(it)
         box = symbol.bbox(sym) if sym is not None else None
         pos = [round((box[0] + box[2]) / 2, 1), round((box[1] + box[3]) / 2, 1)] if box else None
         if name == "0":                              # 接地符号的位号就是 0；layout["GND"] 要的是引脚落点
