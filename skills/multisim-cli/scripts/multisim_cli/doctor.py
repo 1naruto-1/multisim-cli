@@ -1,15 +1,18 @@
 """环境自检与安装；检查只读。除 --capture 的截图包外，setup 只在数据目录里装东西。"""
 import importlib.util
-import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+from . import parts
 from .config import CONFIG, CONFIG_PATH, HOME, PACKAGE_DIR
 
 _UV32 = "cpython-3.12-windows-x86-none"
+
+# 截图依赖的 import 名 → pip 包名；capture_deps 检查和 setup --capture 安装都用这张表，两处不能再各写一份
+_CAPTURE_DEPS = {"win32gui": "pywin32", "PIL": "pillow", "numpy": "numpy", "scipy": "scipy"}
 
 
 def _self_cmd() -> str:
@@ -18,8 +21,8 @@ def _self_cmd() -> str:
     return f'python "{entry}"' if entry.is_file() else "multisim-cli"
 
 
-def _item(name, ok, detail, fix=None, needed_by=None):
-    row = {"name": name, "ok": bool(ok), "detail": detail}
+def _item(name, ok, detail, fix=None, needed_by=None, required=True):
+    row = {"name": name, "ok": bool(ok), "detail": detail, "required": bool(required)}
     if needed_by:
         row["needed_by"] = needed_by
     if fix and not ok:
@@ -49,48 +52,60 @@ def _python32():
 def _capture_deps():
     # setup 可能刚把包装进 site-packages，先清掉 find_spec 的目录缓存
     importlib.invalidate_caches()
-    mods = {"win32gui": "pywin32", "PIL": "pillow", "numpy": "numpy", "scipy": "scipy"}
-    missing = [pkg for mod, pkg in mods.items() if importlib.util.find_spec(mod) is None]
+    missing = [pkg for mod, pkg in _CAPTURE_DEPS.items() if importlib.util.find_spec(mod) is None]
     return _item("capture_deps", not missing, f"当前 Python {sys.executable}" + (f" 缺 {missing}" if missing else ""),
                  f"{_self_cmd()} setup --capture", "capture")
 
 
-def _library():
-    lib = Path(CONFIG["library_dir"])
-    index = lib / "index.json"
+def _readiness() -> dict:
+    """元件库就绪情况，doctor 检查和 setup 共用同一个判定；索引损坏按未就绪处理，错误文本随结果带回。"""
     try:
-        count = len(json.loads(index.read_text(encoding="utf-8"))) if index.is_file() else 0
-    except json.JSONDecodeError:
-        count = 0
-    struct_ok = (lib / "_struct").is_dir()
-    return _item("library", count > 0 and struct_ok, f"{lib}：{count} 种元件" + ("" if struct_ok else "，缺结构模板"),
-                 f"{_self_cmd()} setup", "build / sim / parts")
+        return parts.Library().readiness()
+    except ValueError as exc:
+        return {"ok": False, "count": 0, "missing_struct": [], "error": str(exc)}
+
+
+def _library():
+    state = _readiness()
+    if "error" in state:
+        return _item("library", False, state["error"], _SETUP, "build / sim / parts")
+    detail = (f"{CONFIG['library_dir']}：{state['count']} 种元件"
+              + ("" if not state["missing_struct"] else "，缺结构模板"))
+    return _item("library", state["ok"], detail, _SETUP, "build / sim / parts")
 
 
 def _node():
     node, decoder = shutil.which("node"), Path(CONFIG["node_decoder"])
     ok = bool(node) and (decoder / "dist" / "index.cjs").is_file()
     detail = f"node：{node or '未找到'}；decoder：{decoder}" + ("" if decoder.is_dir() else "（不存在）")
-    return _item("node_decoder", ok, detail, "npm install -g electronics-workbench-decoder", "parts fetch（可选）")
+    return _item("node_decoder", ok, detail, "npm install -g electronics-workbench-decoder", "parts fetch（可选）",
+                 required=False)
 
 
-def _do(steps, name, argv, **kw):
-    r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
+def _do(steps, name, argv):
+    r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
     steps.append({"step": name, "command": argv, "ok": r.returncode == 0,
                   "detail": (r.stderr or r.stdout).strip()[-300:]})
     return r.returncode == 0
 
 
+def _init_library(steps) -> bool:
+    """在进程内建库，结果或异常写进 steps；不再绕道本包 CLI 的子进程。"""
+    try:
+        lib = parts.Library()
+        r = parts.init_library(lib)
+    except Exception as exc:
+        steps.append({"step": "parts init", "ok": False, "detail": f"{type(exc).__name__}: {exc}"[-300:]})
+        return False
+    detail = f"{lib.path}：新增 {len(r['added'])} 种元件，跳过 {r['skipped']}"
+    if r["failed"]:
+        detail += f"，{len(r['failed'])} 个采集失败（{r['failed'][0]}）"
+    steps.append({"step": "parts init", "ok": True, "detail": detail[:300]})
+    return True
+
+
 def _fail(steps, hints, *msgs):
     return {"ok": False, "steps": steps, "hints": hints + list(msgs)}
-
-
-def _cli_argv(*args) -> list:
-    """本工具自己的一次调用：有入口脚本就用它，否则 -m 调包。"""
-    entry = PACKAGE_DIR.parent / "msim.py"
-    if entry.is_file():
-        return [sys.executable, str(entry), *args]
-    return [sys.executable, "-m", "multisim_cli", *args]
 
 
 def _find_uv():
@@ -137,11 +152,11 @@ def setup(capture=False) -> dict:
             return _fail(steps, hints, "创建 .venv32 或安装 pywin32 失败")
     if capture:
         pip = [uv, "pip", "install", "--python", sys.executable]
-        _do(steps, "capture deps", [*pip, "pywin32", "pillow", "numpy", "scipy"])
+        _do(steps, "capture deps", [*pip, *_CAPTURE_DEPS.values()])
     else:
         hints.append("截图命令 capture 的依赖没有装；需要截图时跑一次 `setup --capture`")
-    if not (Path(CONFIG["library_dir"]) / "index.json").is_file():
-        if not _do(steps, "parts init", _cli_argv("parts", "init"), env=os.environ.copy()):
+    if not _readiness()["ok"]:
+        if not _init_library(steps):
             return _fail(steps, hints, "元件库初始化失败：确认 Multisim 可用后重试，或用 parts harvest 手工建库")
     report = run()
     return {"ok": report["ok"], "steps": steps, "hints": hints, "doctor": report}
@@ -156,6 +171,5 @@ def run() -> dict:
         _item("work_dir", " " not in work, work, f"在 {CONFIG_PATH} 里把 work_dir 设为不含空格的路径", "sim / spice"),
         _python32(), _capture_deps(), _library(), _node(),
     ]
-    required = [c for c in checks if c["name"] != "node_decoder"]
-    return {"ok": all(c["ok"] for c in required), "home": str(HOME), "config": str(CONFIG_PATH),
+    return {"ok": all(c["ok"] for c in checks if c["required"]), "home": str(HOME), "config": str(CONFIG_PATH),
             "config_exists": CONFIG_PATH.is_file(), "checks": checks}
