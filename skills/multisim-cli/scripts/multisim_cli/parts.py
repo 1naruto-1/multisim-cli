@@ -6,22 +6,19 @@
 """
 import json
 import re
-import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import xmlio
-from .config import CONFIG, PACKAGE_DIR, library_dir
+from . import instruments, xmlio
+from .config import CONFIG, library_dir
+from .schematic import Schematic, _strings, identity
 
 STRUCT = "_struct"
-# 示波器端口 1/4 是 A 通道 +/-，2/5 是 B 通道，3/6 是外触发；网表写法 A+ B+ A- T+ B- T-
-INSTRUMENT_PINS = {"SCOPE": ["1", "2", "4", "3", "5", "6"]}
-INSTRUMENT_PIN_NAMES = {
-    "SCOPE": {"1": "A+", "4": "A-", "2": "B+", "5": "B-", "3": "外触发+", "6": "外触发-"},
-    "FGEN": {"1": "+", "2": "COM", "3": "-"},
-    "BODE": {"1": "IN+", "2": "IN-", "3": "OUT+", "4": "OUT-"},
-    "MULMETER": {"1": "+", "2": "-"},
-}
+REQUIRED_STRUCTS = (
+    "shell.xml", "node_v0.xml", "node_named.xml", "nodetext.xml", "wire_named.xml", "extpin.xml",
+    "junction_member.xml", "junction_owner.xml", "probe_element.xml", "probe_symbol.xml", "probe_instrument.xml",
+    "simstate.txt",
+)
 # 基本元件优先采用 multisim-mcp 验证过的那几个示例实例（示例、位号）
 PREFERRED = [
     ("LabVIEW Multisim API Toolkit/RLC Values/RLC Values.ms14", "R1"),
@@ -46,25 +43,6 @@ PREFERRED = [
 
 def _s(value):
     return xmlio.unasc(value)
-
-
-def _strings(comp):
-    return [[_s(i.get("Value")) for i in c.findall("strings/Item")] for c in comp.iter("CiaCollString")]
-
-
-def identity(comp):
-    """(名称, 族, 类别)。数据库元件取元件名；虚拟仪器取仪器类型。"""
-    colls = _strings(comp)
-    c0 = (colls[0] if colls else []) + [""] * 4
-    c1 = (colls[1] if len(colls) > 1 else []) + [""] * 6
-    if c1[0] == "91":                      # 页内连接器/网络标签
-        return None
-    if c1[0] == "40":
-        return c1[3] or c1[1].upper(), "INSTRUMENT", "instrument"
-    if not c0[1]:
-        return None
-    kind = "ground" if c0[1] == "GROUND" else "component"
-    return c0[1], c0[0], kind
 
 
 def safe_name(name: str) -> str:
@@ -105,27 +83,10 @@ class Harvester:
     def __init__(self, root: ET.Element, source: str):
         self.root = root
         self.source = source
-        self.items = {}
-        for it in root.iter("Item"):
-            if len(it):
-                key = it.get("CiID") or it.get("ID")
-                if key:
-                    self.items[key] = it
-        self.symbol_of = {}
-        for it in root.iter("Item"):
-            if it.get("Class") in ("CIITSymbolComp", "CIITAnimationSymbolComp") and len(it):
-                sym = it[0]
-                if sym.get("CiComponent"):
-                    # 样例里的 CIITSymbolComp 优先于动画层副本
-                    if sym.get("CiComponent") not in self.symbol_of or it.get("Class") == "CIITSymbolComp":
-                        self.symbol_of[sym.get("CiComponent")] = it
-        self.instruments = list(root.iter("CSourceSymbolCollectNode"))
-        self.refdes_infos = list(root.iter("CIRToInfoMapItem"))
+        self.schematic = Schematic(root)
 
     def components(self):
-        for it in self.root.iter("Item"):
-            if it.get("Class") == "CiComponent" and it.find("CiComponent") is not None:
-                yield it
+        return self.schematic.component_items()
 
     def extract(self, comp_item):
         """返回 Part 元素；无法独立复用（没有符号）时返回 None。"""
@@ -135,9 +96,7 @@ class Harvester:
             return None
         name, family, kind = ident
         ref = _s(comp.get("LocalName"))
-        sym_item = self.items.get(comp.get("SymCompID") or "")
-        if sym_item is None or sym_item.get("Class") not in ("CIITSymbolComp", "CIITAnimationSymbolComp"):
-            sym_item = self.symbol_of.get(comp_item.get("CiID"))
+        sym_item = self.schematic.symbol_item_for(comp_item)
         if sym_item is None:
             return None
         sym_item = xmlio.deepcopy(sym_item)
@@ -150,9 +109,10 @@ class Harvester:
         for key, value in (("M00", "1."), ("M01", "0."), ("M10", "0."), ("M11", "1."), ("M20", "0."), ("M21", "0.")):
             sym.set("Transformer-" + key, value)
 
+        items = self.schematic.items
         ports = []
         for ref_item in comp.find("Ports") if comp.find("Ports") is not None else []:
-            port = self.items.get(ref_item.get("CiID"))
+            port = items.get(ref_item.get("CiID"))
             if port is not None and port.find("CiPort") is not None:
                 ports.append(port)
         visible = {p.get("PortID") for p in visible_pins(sym)}
@@ -160,14 +120,14 @@ class Harvester:
         for port in ports:
             if port.get("CiID") not in visible:
                 nodes = port.find("CiPort/Nodes")
-                node = self.items.get(nodes[0].get("CiID")) if nodes is not None and len(nodes) else None
+                node = items.get(nodes[0].get("CiID")) if nodes is not None and len(nodes) else None
                 net = _s(node[0].get("LocalName")) if node is not None else ""
                 hidden.append((_s(port[0].get("LocalName")), net))
 
         models, seen = [], set()
         for owner in [comp] + [p[0] for p in ports]:
             mid = owner.get("Model")
-            model = self.items.get(mid or "")
+            model = items.get(mid or "")
             if model is not None and model.get("Class") == "CiModel" and mid not in seen:
                 seen.add(mid)
                 models.append(model)
@@ -179,11 +139,12 @@ class Harvester:
             group.append(xmlio.deepcopy(it))
         if kind == "instrument":
             marker = f"&ASC{ref}#".upper()
-            state = next((n for n in self.instruments if (n.get("CompLongName") or "").upper().startswith(marker)), None)
+            state = next((n for n in self.schematic.instrument_nodes
+                          if (n.get("CompLongName") or "").upper().startswith(marker)), None)
             if state is not None:
                 ET.SubElement(part, "Instrument").append(xmlio.deepcopy(state))
         section = _s(sym.get("IRSection"))
-        info = next((i for i in self.refdes_infos if _s(i.get("CIRKey")) == ref + section), None)
+        info = next((i for i in self.schematic.refdes_infos if _s(i.get("CIRKey")) == ref + section), None)
         if info is not None and section:
             ET.SubElement(part, "RefDesInfo").append(xmlio.deepcopy(info))
         for net_name, net in hidden:
@@ -206,6 +167,8 @@ class Library:
             self.index = {}
         except json.JSONDecodeError as e:
             raise ValueError(f"元件库索引损坏：{self.index_path}，删掉后重跑 `parts init`") from e
+        if not isinstance(self.index, dict):
+            raise ValueError(f"元件库索引损坏：{self.index_path} 顶层必须是对象，删掉后重跑 `parts init`")
         self._lower = {k.lower(): k for k in self.index}
         self._struct_cache: dict[str, ET.Element] = {}
         self._part_cache: dict[str, ET.Element] = {}
@@ -236,6 +199,11 @@ class Library:
         if tree is None:
             self._struct_cache[name] = tree = xmlio.parse_text(xmlio.read(self.path / STRUCT / name))
         return xmlio.deepcopy(tree)
+
+    def readiness(self) -> dict:
+        missing = [name for name in REQUIRED_STRUCTS if not (self.path / STRUCT / name).is_file()]
+        count = len(self.index)
+        return {"ok": bool(count) and not missing, "count": count, "missing_struct": missing}
 
     def add(self, part: ET.Element, force: bool = False) -> bool:
         name = part.get("Name")
@@ -268,7 +236,8 @@ def describe(part: ET.Element) -> dict:
     visible = [ports[p.get("PortID")] for p in visible_pins(sym) if p.get("PortID") in ports]
     template = spice_template(comp)
     if part.get("Kind") == "instrument":       # 仪器按网表写法的端口顺序
-        order = INSTRUMENT_PINS.get(part.get("Name"))
+        spec = instruments.for_part(part.get("Name"))
+        order = spec.pins if spec is not None else None
         visible.sort(key=lambda n: order.index(n) if order and n in order else (int(n) if n.isdigit() else 999))
     colls = _strings(comp)
     prefix = re.sub(r"%d.*", "", (colls[1][4] if len(colls) > 1 and len(colls[1]) > 4 else "")) or "U"
@@ -329,69 +298,9 @@ def init_library(lib: Library) -> dict:
     struct_dir = lib.path / STRUCT
     struct_dir.mkdir(parents=True, exist_ok=True)
     blank = struct_dir / "blank.ms14"
-    com.call({"op": "blank", "out": str(blank)})
-    structural.extract(samples, struct_dir, blank)
-    blank.unlink()
-    return harvest_path(samples, lib, label_root=samples)
-
-
-# 从 Multisim 数据库取元件：在载体电路里用 COM ReplaceComponent 换成目标元件，再采集。
-# 载体必须与目标同类，否则 ReplaceComponent 会让进程崩溃：模拟器件用三极管，数字器件用 7404N
-CARRIERS = [("Q1", "Q1 a b c 2N3904"), ("U1", "U1 7404N 1A=a 1Y=b")]
-
-
-def build_db_index(lib: Library) -> dict:
-    """读主元件库（Jet 数据库），生成 {元件名: [组, 族]}。需要 Node.js 和 electronics-workbench-decoder。"""
-    out = lib.path / "db_index.json"
-    r = subprocess.run(["node", str(PACKAGE_DIR / "dbindex.js"), CONFIG["master_db"], str(out),
-                        CONFIG["node_decoder"]], capture_output=True, text=True, timeout=900)
-    if r.returncode != 0:
-        raise RuntimeError(f"读取主元件库失败：{r.stderr.strip()[-500:]}")
-    return {"components": int(r.stdout.strip() or 0), "index": str(out)}
-
-
-def db_lookup(lib: Library, name: str):
-    path = lib.path / "db_index.json"
-    if not path.exists():
-        build_db_index(lib)
     try:
-        index = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        build_db_index(lib)
-        index = json.loads(path.read_text(encoding="utf-8"))
-    hit = index.get(name) or next((v for k, v in index.items() if k.lower() == name.lower()), None)
-    if hit is None:
-        close = [k for k in index if name.lower() in k.lower()][:15]
-        raise KeyError(f"Multisim 数据库里没有 {name!r}；相近的有 {close}")
-    return hit
-
-
-def fetch(name: str, lib: Library, group=None, family=None) -> dict:
-    from . import builder, com
-    if lib.resolve(name):
-        return {"name": lib.resolve(name), "already": True}
-    if not (group and family):
-        group, family = db_lookup(lib, name)
-    work = Path(CONFIG["work_dir"]) / "fetch"
-    work.mkdir(parents=True, exist_ok=True)
-    tried = []
-    for ref, line in CARRIERS:
-        carrier = work / f"carrier_{ref}.ms14"
-        builder.build({"netlist": line, "output": str(carrier), "layout": {ref: [300, 300]}}, lib)
-        out = work / f"{safe_name(name)}.ms14"
-        try:
-            com.call({"op": "replace", "ms14": str(carrier), "ref": ref, "group": group,
-                      "family": family, "name": name, "out": str(out)}, timeout=180)
-        except com.ComError as exc:
-            tried.append(f"{ref}: {exc}")
-            continue
-        root = xmlio.load(out)
-        h = Harvester(root, f"Multisim 数据库 {group}/{family}")
-        for comp_item in h.components():
-            part = h.extract(comp_item)
-            if part is not None and part.get("Name").lower() == name.lower():
-                lib.add(part)
-                lib.save_index()
-                return {"name": part.get("Name"), "group": group, "family": family, **describe(part)}
-        tried.append(f"{ref}: 替换后文件里没有 {name}")
-    raise RuntimeError(f"没能取到 {name}（{group}/{family}）：{tried}")
+        com.call({"op": "blank", "out": str(blank)})
+        structural.extract(samples, struct_dir, blank)
+    finally:
+        blank.unlink(missing_ok=True)
+    return harvest_path(samples, lib, label_root=samples)

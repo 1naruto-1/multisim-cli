@@ -11,75 +11,20 @@ spec 字段：
     colors       导线颜色 {"vout": "blue"}；示波器 B 通道默认蓝色
     sheet        图纸尺寸 [宽, 高]（英寸）；默认按电路范围收紧
 """
-import math
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import NamedTuple
 
-from . import netlist as nl
-from . import symbol, xmlio
-from .parts import Library
+from . import instruments, netlist as nl, symbol, units, xmlio
+from .parts import STRUCT, Library
 from .router import route_all
+from .schematic import main_diagram, replace_tstop
 
 # Multisim 颜色是 0x00BBGGRR
 COLORS = {"red": 255, "blue": 16711680, "green": 32768, "magenta": 16711935, "orange": 33023, "black": 0}
 
 LABEL_MARGIN = 96
-
-SCOPE_KEYS = {
-    "timebase": "NI_EWB_TIMEBASE_SCALE_VALUE",          # s/div
-    "x_offset": "NI_EWB_TIMEBASE_POSITION_VALUE",       # div
-    "a_scale": "NI_EWB_A_CHANNEL_SCALE_VALUE",          # V/div
-    "b_scale": "NI_EWB_B_CHANNEL_SCALE_VALUE",
-    "a_offset": "NI_EWB_A_CHANNEL_POSITION_VALUE",      # div
-    "b_offset": "NI_EWB_B_CHANNEL_POSITION_VALUE",
-    "trigger_level": "NI_EWB_TRIGGERBASE_TRIGGERLEVEL", # V
-}
-SCOPE_ENUMS = {
-    "a_coupling": ("NI_EWB_A_CHANNEL_MODE", {"ac": "0", "gnd": "1", "dc": "2"}),
-    "b_coupling": ("NI_EWB_B_CHANNEL_MODE", {"ac": "0", "gnd": "1", "dc": "2"}),
-    "trigger": ("NI_EWB_TRIGGERBASE_TRIGGER_MODE", {"none": "0", "normal": "1", "single": "2", "auto": "3"}),
-    "trigger_edge": ("NI_EWB_TRIGGERBASE_TRIGGER_EDGE", {"rising": "0", "falling": "1"}),
-    "trigger_source": ("NI_EWB_TRIGGERBASE_SOURCE_MODE", {"a": "0", "b": "1", "ext": "2"}),
-}
-BODE_KEYS = {
-    "f_start": "NI_EWB_HORZ_INITIAL_VALUE", "f_stop": "NI_EWB_HORZ_FINAL_VALUE",
-    "db_min": "NI_EWB_VERT_INITIAL_LOG_VALUE", "db_max": "NI_EWB_VERT_FINAL_LOG_VALUE",
-    "lin_min": "NI_EWB_VERT_INITIAL_LIN_VALUE", "lin_max": "NI_EWB_VERT_FINAL_LIN_VALUE",
-    "phase_min": "NI_EWB_VERT_INITIAL_PHASE_VALUE", "phase_max": "NI_EWB_VERT_FINAL_PHASE_VALUE",
-    "points": "NI_EWB_RESOLUTION_POINTS",
-}
-BODE_ENUMS = {
-    "mode": ("NI_EWB_BODE_CONTROL_MODE", {"magnitude": "0", "phase": "1"}),
-    "vertical": ("NI_EWB_VERTICAL_MODE", {"log": "0", "lin": "1"}),
-    "horizontal": ("NI_EWB_HORIZONTAL_MODE", {"log": "0", "lin": "1"}),
-}
-FGEN_WAVES = {"SINE": "0", "TRIANGLE": "1", "SQUARE": "2"}     # 面板按钮顺序
-
-
-def number(value) -> float:
-    """仪器设置里的数值，允许 "500us"、"1V"、"1.59kHz"。"""
-    if isinstance(value, (int, float)):
-        return float(value)
-    return nl.parse_value(re.sub(r"(?i)(v|s|hz|db|deg|div)$", "", str(value).strip()))
-
-
-def eng(value: float, micro="µ") -> str:
-    """工程记数：0.0001 → 100µ，4700 → 4.7k。"""
-    if value == 0:
-        return "0"
-    exp = int(math.floor(math.log10(abs(value)) / 3)) * 3
-    exp = max(-15, min(12, exp))
-    mant = value / 10 ** exp
-    text = f"{mant:.4g}"
-    if abs(float(text)) >= 1000 and exp < 12:      # 999999 → 1M，而不是 1000k
-        exp += 3
-        mant /= 1000
-        text = f"{mant:.4g}"
-    prefix = {-15: "f", -12: "p", -9: "n", -6: micro, -3: "m", 0: "", 3: "k", 6: "M", 9: "G", 12: "T"}[exp]
-    return text + prefix
-
 
 uni = xmlio.uni
 
@@ -91,7 +36,7 @@ def _set_param(comp, index: int, value: float, display: str | None = None):
         raise ValueError(f"参数表里没有 #{index}")
     doubles[index].set("Value", format(value, ".17g"))
     # 符号上的数值标签由 Multisim 按这个显示字符串重新生成，用工程记数（1m 而不是 0.001）
-    params[index].set("Value", xmlio.asc(display if display is not None else eng(value, "u")))
+    params[index].set("Value", xmlio.asc(display if display is not None else units.eng(value, "u")))
 
 
 def _set_cstring(comp, index: int, text: str):
@@ -103,11 +48,11 @@ def _set_cstring(comp, index: int, text: str):
 def apply_value(inst: nl.Instance, comp, kind: str) -> str | None:
     """把网表里的数值写进元件参数，返回符号上显示的数值标签（已编码）。"""
     if inst.value is not None and kind in ("R", "C", "L"):
-        v = nl.parse_value(inst.value)
+        v = units.parse_value(inst.value)
         _set_param(comp, 1, v)
         unit = {"R": "Ω", "C": "F", "L": "H"}[kind]
-        label = uni(eng(v) + unit)
-        _set_cstring(comp, 41, xmlio.asc(eng(v, "u")))
+        label = uni(units.eng(v) + unit)
+        _set_cstring(comp, 41, xmlio.asc(units.eng(v, "u")))
         _set_cstring(comp, 42, label)
         return label
     src = inst.source
@@ -118,33 +63,21 @@ def apply_value(inst: nl.Instance, comp, kind: str) -> str | None:
         for idx, val in ((1, src["amplitude"]), (3, src["offset"]), (5, src["freq"]), (7, src["delay"]),
                          (9, src["damping"]), (11, src["phase"]), (13, ac[0]), (15, ac[1])):
             _set_param(comp, idx, val)
-        return uni(f"{eng(src['amplitude'])}Vpk \n{eng(src['freq'])}Hz \n{src['phase']:g}° ")
+        return uni(f"{units.eng(src['amplitude'])}Vpk \n{units.eng(src['freq'])}Hz \n{src['phase']:g}° ")
     if inst.part == "PULSE_VOLTAGE":
         for k, val in enumerate(src["pulse"]):
             _set_param(comp, 1 + 2 * k, val)
         _set_param(comp, 15, ac[0])
         _set_param(comp, 17, ac[1])
         v1, v2, _, _, _, pw, per = src["pulse"]
-        return xmlio.asc(f"{eng(v1, 'u')}V {eng(v2, 'u')}V \n{eng(pw, 'u')}s {eng(per, 'u')}s ")
+        return xmlio.asc(f"{units.eng(v1, 'u')}V {units.eng(v2, 'u')}V \n{units.eng(pw, 'u')}s {units.eng(per, 'u')}s ")
     if inst.part in ("DC_POWER", "DC_CURRENT"):
         _set_param(comp, 1, src["dc"])
         if inst.part == "DC_POWER":
             _set_param(comp, 3, ac[0])
             _set_param(comp, 5, ac[1])
-        return xmlio.asc(f"{eng(src['dc'], 'u')}{'V' if inst.part == 'DC_POWER' else 'A'} ")
+        return xmlio.asc(f"{units.eng(src['dc'], 'u')}{'V' if inst.part == 'DC_POWER' else 'A'} ")
     return None
-
-
-def _find_main(root):
-    for diagram in root.iter("CIITDiagram"):
-        elements = diagram.find("./Elements")
-        composite = diagram.find("./Components/CODComposite")
-        if elements is None or composite is None:
-            continue
-        circuit = next((c for c in elements if c.get("Class") == "CiCircuit"), None)
-        if circuit is not None:
-            return diagram, composite, elements, circuit
-    raise ValueError("电路壳里没有主电路图")
 
 
 def _refdes_info(refdes, file_path, stem, template=None):
@@ -181,46 +114,6 @@ def _refdes_info(refdes, file_path, stem, template=None):
     return item
 
 
-def _set_key(node, key, value):
-    for el in node.iter("Element"):
-        if el.get("Key") == "&ASC" + key:
-            el.find("CDataElement").set("Data", value)
-            return
-    raise KeyError(f"仪器状态里没有 {key}")
-
-
-def apply_instrument(node, ref: str, settings: dict, params: dict):
-    up = ref.upper()
-    _set_key(node, "NI_EWB_SHOW_WINDOW_STATUS", "1" if settings.get("show", not up.startswith("XFG")) else "0")
-    keys, enums = ({}, {})
-    if up.startswith("XSC"):
-        keys, enums = SCOPE_KEYS, SCOPE_ENUMS
-    elif up.startswith("XBP"):
-        keys, enums = BODE_KEYS, BODE_ENUMS
-    for name, value in settings.items():
-        if name == "show":
-            continue
-        if name in keys:
-            _set_key(node, keys[name], str(int(value)) if name == "points" else f"{number(value):g}")
-        elif name in enums:
-            key, table = enums[name]
-            _set_key(node, key, table[str(value).lower()])
-        else:
-            raise ValueError(f"{ref}: 不支持的仪器参数 {name}")
-    if up.startswith("XFG"):
-        wave = params.get("WAVE", "SINE").upper()
-        if wave not in FGEN_WAVES:
-            raise ValueError(f"{ref}: WAVE 只能是 SINE/TRIANGLE/SQUARE")
-        values = {"NI_EWB_WAVE_MODE": FGEN_WAVES[wave],
-                  "NI_EWB_FREQUENCY_VALUE": params.get("FREQ", "1k"),
-                  "NI_EWB_AMPLITUDE_VALUE": params.get("AMPLITUDE", "1"),
-                  "NI_EWB_OFFSET_VALUE": params.get("OFFSET", "0"),
-                  "NI_EWB_DEPUTY_CYCLE_VALUE": params.get("DUTY", "50"),
-                  "NI_EWB_RISETIMESETTING": params.get("RISE", "10n")}
-        for key, value in values.items():
-            _set_key(node, key, value if key == "NI_EWB_WAVE_MODE" else f"{number(value):g}")
-
-
 class Builder:
     def __init__(self, lib: Library, out: Path, models: dict | None = None):
         self.lib, self.out, self.stem = lib, out, out.stem
@@ -229,7 +122,7 @@ class Builder:
             for k, v in el.attrib.items():
                 if v == "&ASCblank" or "#1/blank:" in v:
                     el.set(k, v.replace("blank", self.stem))
-        self.diagram, composite, self.elements, self.circuit_item = _find_main(self.root)
+        self.diagram, composite, self.elements, self.circuit_item = main_diagram(self.root)
         self.objects = composite.find("Objects")
         self.refs = composite.find("ReferencedComponents")
         self.circuit = self.circuit_item.find("CiCircuit")
@@ -496,7 +389,7 @@ class Builder:
         for net, items in net_wire_items.items():
             self._nodetext(net, items, not net_names)
 
-    def finish(self, instruments: dict, params_of: dict, sim_time, sheet):
+    def finish(self, panel_settings: dict, params_of: dict, sim_time, sheet):
         xmlio.clear(self.elements)                   # 电路对象要排在元件、端口、网络之后
         for item in self.comp_items + self.port_items + list(self.nodes.values()):
             self.elements.append(item)
@@ -519,9 +412,9 @@ class Builder:
         if data is None:
             raise ValueError("电路壳缺少 InstrumentsData（元件库结构模板不完整）")
         for ref, state in self.instrument_states:
-            apply_instrument(state, ref, instruments.get(ref, {}), params_of.get(ref, {}))
+            instruments.apply_instrument(state, ref, panel_settings.get(ref, {}), params_of.get(ref, {}))
             data.append(state)
-        unknown = set(instruments) - {ref for ref, _ in self.instrument_states}
+        unknown = set(panel_settings) - {ref for ref, _ in self.instrument_states}
         if unknown:
             raise ValueError(f"instruments 里的 {sorted(unknown)} 不是电路中的仪器")
         cid = self.circuit_item.get("CiID")
@@ -530,8 +423,8 @@ class Builder:
                 el.set("Circuit", cid)
         self._sheet(sheet)
         if sim_time:
-            state = xmlio.read(self.lib.path / "_struct" / "simstate.txt")
-            self.diagram.set("SimState", state.replace("TSTOP:double{1e+030}", f"TSTOP:double{{{sim_time:g}}}"))
+            state = xmlio.read(self.lib.path / STRUCT / "simstate.txt")
+            self.diagram.set("SimState", replace_tstop(state, sim_time))
 
     def _sheet(self, sheet):
         if sheet:
@@ -598,8 +491,9 @@ def build(spec: dict, lib: Library | None = None) -> dict:
     out = Path(spec["output"]).resolve()
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", out.stem) or out.suffix.lower() != ".ms14":
         raise ValueError("output 必须是 .ms14，文件名只能含英文、数字、下划线、短横线")
-    instances = nl.parse(spec["netlist"])
-    models = {**nl.models_in(spec["netlist"]), **{str(k): v for k, v in (spec.get("models") or {}).items()}}
+    document = nl.parse(spec["netlist"])
+    instances = document.instances
+    models = {**document.models, **{str(k): v for k, v in (spec.get("models") or {}).items()}}
     layout = spec.get("layout") or {}
     b = Builder(lib, out, models=models)
     params_of = {}
@@ -658,34 +552,33 @@ def build(spec: dict, lib: Library | None = None) -> dict:
         b.warnings.append(f"models 里的 {unused} 没被任何元件用到（型号名要和库元件一致）")
 
     colors = {}
-    for inst in instances:                           # 示波器 B 通道导线默认蓝色
-        if inst.part == "SCOPE" and len(inst.nets) > 1 and inst.nets[1] != "0":
-            colors[inst.nets[1]] = COLORS["blue"]
+    for inst in instances:
+        inst_spec = instruments.for_part(inst.part)
+        if inst_spec is None:
+            continue
+        for index, color in inst_spec.default_wire_colors.items():
+            if len(inst.nets) > index and inst.nets[index] != "0":
+                colors[inst.nets[index]] = COLORS[color]
     for net, color in (spec.get("colors") or {}).items():
         colors[nl.net_name(net)] = COLORS.get(str(color).lower(), color)
     b.wire_all(colors, bool(spec.get("net_names")))
 
-    instruments = spec.get("instruments") or {}
-    sim_time = number(spec["sim_time"]) if spec.get("sim_time") else None
+    panel_settings = spec.get("instruments") or {}
+    sim_time = units.parse_value(spec["sim_time"]) if spec.get("sim_time") else None
     sweep = None
-    scopes = [i for i in instances if i.part == "SCOPE"]
-    if scopes:
-        sweep = 10 * number((instruments.get(scopes[0].refdes) or {}).get("timebase", 1e-3))
+    sweeps = []
+    for inst in instances:
+        inst_spec = instruments.for_part(inst.part)
+        if inst_spec is None:
+            continue
+        screen = instruments.screen_time(inst_spec, panel_settings.get(inst.refdes) or {})
+        if screen is not None:
+            sweeps.append(screen)
+    if sweeps:
+        sweep = sweeps[0]
         sim_time = sim_time or 20 * sweep
-    b.finish(instruments, params_of, sim_time, spec.get("sheet"))
+    b.finish(panel_settings, params_of, sim_time, spec.get("sheet"))
     out.parent.mkdir(parents=True, exist_ok=True)
     xmlio.save(b.root, out)
     return {"ms14": str(out), "sim_time": sim_time, "sweep": sweep, "placements": b.placements,
             "wires": b.wires, "boxes": b.boxes, "warnings": b.warnings, "expected": b.expected, "root": b.root}
-
-
-def set_sim_time(ms14, sim_time: float):
-    """只改交互式仿真结束时间（capture 对齐示波器扫描时用）。"""
-    root = xmlio.load(ms14)
-    diagram = next(root.iter("CIITDiagram"))
-    head, sep, tail = (diagram.get("SimState") or "").partition("DEFAULT_INST_SETTINGS")
-    if not sep:
-        raise ValueError("文件里没有交互式仿真设置（生成时没写 sim_time）")
-    tail = re.sub(r"TSTOP:double\{[^}]*\}", f"TSTOP:double{{{sim_time:g}}}", tail, count=1)
-    diagram.set("SimState", head + sep + tail)
-    xmlio.save(root, ms14)

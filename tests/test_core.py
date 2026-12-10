@@ -3,7 +3,7 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from multisim_cli import builder, check, codec, config, netlist, parts, router, sim, xmlio
+from multisim_cli import builder, check, codec, config, netlist, parts, router, sim, units, xmlio
 from multisim_cli.config import CONFIG
 from multisim_cli.parts import Library
 
@@ -48,7 +48,7 @@ def test_encode_multisection():
 
 
 def test_netlist_parse():
-    insts = netlist.parse("""* demo
+    document = netlist.parse("""* demo
 V1 vin 0 DC 0 AC 1 SIN(0 1 1k)
 ; 整行注释
 R1 vin vout 4.7k ; 行内注释
@@ -59,7 +59,8 @@ XSC1 vin vout 0 nc1 0 nc2 OSCILLOSCOPE
 XFG1 a 0 b FGEN WAVE=SQUARE FREQ=2k
 .end
 """)
-    by = {i.refdes: i for i in insts}
+    by = {i.refdes: i for i in document.instances}
+    assert document.models == {}
     assert by["V1"].part == "AC_VOLTAGE" and by["V1"].source["freq"] == 1000 and by["V1"].source["ac"] == (1.0, 0.0)
     assert by["R1"].part == "RESISTOR_VIRTUAL" and by["R1"].nets == ["vin", "vout"]
     assert by["C1"].nets == ["vout", "0"]
@@ -67,8 +68,16 @@ XFG1 a 0 b FGEN WAVE=SQUARE FREQ=2k
     assert by["U2"].named == {"GND": "0", "TRI": "t", "OUT": "o"}
     assert by["XSC1"].part == "SCOPE"
     assert by["XFG1"].params == {"WAVE": "SQUARE", "FREQ": "2k"}
+    assert netlist.parse_value is units.parse_value
     assert netlist.parse_value("1meg") == 1e6 and netlist.parse_value("10mV") == 0.01
     assert netlist.parse_value("1MHz") == 1e6 and netlist.parse_value("2.2M") == 2.2e6
+
+
+def test_netlist_instrument_keyword_does_not_swallow_same_named_net():
+    """网络名可以叫 scope/fgen；真正的仪器关键字按最后一次出现定位。"""
+    document = netlist.parse("XSC1 vin scope 0 nc1 0 nc2 OSCILLOSCOPE\n")
+    inst = document.instances[0]
+    assert inst.part == "SCOPE" and inst.nets == ["vin", "scope", "0", "nc1", "0", "nc2"]
 
 
 def test_parse_value_strict():
@@ -97,8 +106,8 @@ def test_strings():
     assert xmlio.text("&UNI1_uc100b5F") == "1µF"
     assert xmlio.text(xmlio.uni("示波器输入")) == "示波器输入"
     assert xmlio.text(xmlio.uni("示波器输入通道一二三四五六")) == "示波器输入通道一二三四五六"   # >9 个分块转义
-    assert builder.eng(0.0001) == "100µ" and builder.eng(4700) == "4.7k" and builder.eng(-4700) == "-4.7k"
-    assert builder.number("500us") == 5e-4 and builder.number("1.59kHz") == 1590 and builder.number("1V") == 1
+    assert units.eng(0.0001) == "100µ" and units.eng(4700) == "4.7k" and units.eng(-4700) == "-4.7k"
+    assert units.parse_value("500us") == 5e-4 and units.parse_value("1.59kHz") == 1590 and units.parse_value("1V") == 1
 
 
 def test_xml_attr_newline():
@@ -168,6 +177,25 @@ def test_parts_helpers():
     assert parts.safe_name("a/b c+d.e") == "a_b_c+d.e"
 
 
+def test_describe_scope_pin_order_from_registry():
+    import xml.etree.ElementTree as ET
+    part = ET.Element("Part", {"Name": "SCOPE", "Family": "INSTRUMENT", "Kind": "instrument",
+                               "Source": "test", "SourceRef": "XSC1"})
+    items = ET.SubElement(part, "Items")
+    comp_item = ET.SubElement(items, "Item", {"Class": "CiComponent"})
+    ET.SubElement(comp_item, "CiComponent")
+    sym_item = ET.SubElement(items, "Item", {"Class": "CIITSymbolComp"})
+    sym = ET.SubElement(sym_item, "CIITSymbolComp")
+    objects = ET.SubElement(sym, "Objects")
+    for name in reversed(("1", "2", "3", "4", "5", "6")):
+        port_id = "port" + name
+        port_item = ET.SubElement(items, "Item", {"Class": "CiPort", "CiID": port_id})
+        ET.SubElement(port_item, "CiPort", {"LocalName": xmlio.asc(name)})
+        pin_item = ET.SubElement(objects, "Item", {"Class": "CIITPinSymbolComp"})
+        ET.SubElement(pin_item, "CIITPinSymbolComp", {"PortID": port_id})
+    assert parts.describe(part)["pins"] == ["1", "2", "4", "3", "5", "6"]
+
+
 RC = {
     "netlist": "V1 vin 0 DC 0 AC 1 SIN(0 1 1k)\nR1 vin vout 1k\nC1 vout 0 0.1u\nXSC1 vin vout 0 nc1 0 nc2 OSCILLOSCOPE\n",
     "layout": {"V1": [100, 260], "R1": [250, 180], "C1": [400, 260, 90], "XSC1": [560, 140],
@@ -214,6 +242,44 @@ def test_library_corrupt_index(tmp_path):
     (tmp_path / "index.json").write_text("{oops", encoding="utf-8")
     with pytest.raises(ValueError, match="索引损坏"):
         parts.Library(tmp_path)
+    (tmp_path / "index.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="顶层必须是对象"):
+        parts.Library(tmp_path)
+
+
+def test_init_library_cleans_blank_when_extract_fails(tmp_path, monkeypatch):
+    """空白壳只是初始化临时文件；结构提取失败也不能留在 _struct 里干扰重试。"""
+    monkeypatch.setitem(parts.CONFIG, "samples_dir", str(tmp_path / "samples"))
+    monkeypatch.setattr("multisim_cli.com.call",
+                        lambda job, **kw: Path(job["out"]).write_text("blank", encoding="utf-8"))
+
+    def fail_extract(samples, struct_dir, blank):
+        raise RuntimeError("提取失败")
+    monkeypatch.setattr("multisim_cli.structural.extract", fail_extract)
+    with pytest.raises(RuntimeError, match="提取失败"):
+        parts.init_library(parts.Library(tmp_path / "lib"))
+    assert not (tmp_path / "lib" / parts.STRUCT / "blank.ms14").exists()
+
+
+@pytest.mark.parametrize("indexed,templates,ok,missing", [
+    (False, (), False, list(parts.REQUIRED_STRUCTS)),
+    (True, (), False, list(parts.REQUIRED_STRUCTS)),
+    (False, parts.REQUIRED_STRUCTS, False, []),
+    (True, parts.REQUIRED_STRUCTS, True, []),
+    (True, parts.REQUIRED_STRUCTS[1:], False, ["shell.xml"]),
+])
+def test_library_readiness_matrix(tmp_path, indexed, templates, ok, missing):
+    import json
+    if indexed:
+        (tmp_path / "index.json").write_text(json.dumps({"X": {"file": "x.xml"}}), encoding="utf-8")
+    struct_dir = tmp_path / parts.STRUCT
+    struct_dir.mkdir()
+    for name in templates:
+        (struct_dir / name).write_text("<Item/>", encoding="utf-8")
+    state = parts.Library(tmp_path).readiness()
+    assert state["ok"] is ok
+    assert state["count"] == (1 if indexed else 0)
+    assert state["missing_struct"] == missing
 
 
 def test_install_on_posix(monkeypatch):
@@ -236,15 +302,18 @@ def test_cli_parts_list_empty(tmp_path, monkeypatch, capsys):
     assert out["count"] == 0 and "parts init" in out["hint"]
 
 
-def test_models_in():
+def test_netlist_document_models():
     text = ("* amp\nQ1 c b e 2N3904\n.model 2N3904 NPN(IS=1e-14\n+BF=300)\n"
-            ".subckt MYOP 1 2 3\nR1 1 2 1k\n.ends\n.end\n")
-    m = netlist.models_in(text)
-    assert m["2N3904"] == ".model 2N3904 NPN(IS=1e-14 BF=300)"
-    assert m["MYOP"].startswith(".subckt MYOP 1 2 3") and m["MYOP"].endswith(".ends")
-    assert {i.refdes for i in netlist.parse(text)} == {"Q1"}
+            ".subckt MYOP 1 2 3\nR1 1 2 1k\n.model INNER NPN()\n.ends\nR2 a b 2k\n.end\n")
+    document = netlist.parse(text)
+    models = document.models
+    assert models["2N3904"] == ".model 2N3904 NPN(IS=1e-14 BF=300)"
+    assert models["MYOP"].startswith(".subckt MYOP 1 2 3") and models["MYOP"].endswith(".ends")
+    assert ".model INNER NPN()" in models["MYOP"]
+    assert set(models) == {"2N3904", "MYOP"}
+    assert {i.refdes for i in document.instances} == {"Q1", "R2"}
     with pytest.raises(ValueError, match=".ends"):
-        netlist.models_in(".subckt X 1 2\nR1 1 2 1k\n")
+        netlist.parse(".subckt X 1 2\nR1 1 2 1k\n")
 
 
 @needs_library
@@ -318,8 +387,8 @@ def test_codec_rejects_bad_container():
 
 
 def test_eng_normalized():
-    assert builder.eng(999_999) == "1M" and builder.eng(-999_999) == "-1M"
-    assert builder.eng(999_949) == "999.9k" and builder.eng(0.0001) == "100µ"
+    assert units.eng(999_999) == "1M" and units.eng(-999_999) == "-1M"
+    assert units.eng(999_949) == "999.9k" and units.eng(0.0001) == "100µ"
 
 
 def test_netlist_rejects_ambiguous_input():

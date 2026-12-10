@@ -10,8 +10,8 @@ def _out(obj):
 
 
 def _floats(text, counts=None):
-    from .netlist import parse_value
-    vals = [parse_value(t) for t in text.split(",") if t.strip()]
+    from . import units
+    vals = [units.parse_value(t) for t in text.split(",") if t.strip()]
     if counts and len(vals) not in counts:
         raise ValueError(f"参数 {text!r} 的个数不对")
     return vals
@@ -42,14 +42,16 @@ def cmd_parts(a):
         r = parts.harvest_path(Path(a.arg), lib, force=a.force)
         _out(r)
     elif a.action == "fetch":
-        _out(parts.fetch(a.arg, lib, group=a.group, family=a.family))
+        from . import catalog
+        _out(catalog.fetch(a.arg, lib, group=a.group, family=a.family))
     elif a.action == "dbindex":
-        _out(parts.build_db_index(lib))
+        from . import catalog
+        _out(catalog.build_db_index(lib))
 
 
 def _pin_xy(part, pins):
     """0° 放置时各引脚相对引脚中心的坐标、引出方向，以及符号本体范围，规划布局用。"""
-    from . import parts, symbol, xmlio
+    from . import instruments, symbol, xmlio
     items = part.find("Items")
     sym = items.find("Item[@Class='CIITSymbolComp']")
     ports = [i for i in items if i.get("Class") == "CiPort"]
@@ -61,7 +63,8 @@ def _pin_xy(part, pins):
     xs, ys = [p["x"] for p in pins.values()], [p["y"] for p in pins.values()]
     cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
     words = {(-1, 0): "向左", (1, 0): "向右", (0, -1): "向上", (0, 1): "向下"}
-    meaning = parts.INSTRUMENT_PIN_NAMES.get(part.get("Name"), {})
+    spec = instruments.for_part(part.get("Name"))
+    meaning = spec.pin_names if spec is not None else {}
     pin_xy = {}
     for pid, p in pins.items():
         name = name_of.get(pid, pid)
@@ -140,10 +143,9 @@ def cmd_capture(a):
 
 
 def cmd_sim_time(a):
-    from . import builder
-    from .netlist import parse_value
-    builder.set_sim_time(a.ms14, parse_value(a.seconds))
-    _out({"ms14": a.ms14, "sim_time": parse_value(a.seconds)})
+    from . import schematic, units
+    schematic.set_sim_time(a.ms14, units.parse_value(a.seconds))
+    _out({"ms14": a.ms14, "sim_time": units.parse_value(a.seconds)})
 
 
 def cmd_doctor(a):
@@ -251,6 +253,7 @@ def main(argv=None):
 
     a = p.parse_args(argv)
     try:
+        from . import config                # config.json 的键名校验对所有命令生效，不能靠传递导入碰运气
         a.func(a)
     except (ValueError, KeyError, IndexError, OSError, RuntimeError) as exc:
         _out({"error": f"{type(exc).__name__}: {exc}"})
