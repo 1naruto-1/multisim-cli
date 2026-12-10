@@ -7,8 +7,8 @@
     <stem>_<仪器名>.png     每个仪器面板，例如 rc_XSC1.png
     <stem>_screen.png       面板叠在电路窗口上的整屏截图
 """
+import contextlib
 import ctypes
-import re
 import subprocess
 import time
 from pathlib import Path
@@ -26,15 +26,15 @@ except ImportError as exc:
     raise RuntimeError(f"capture 需要 Windows 和截图依赖（缺 {exc.name}）：运行 `setup --capture` 安装"
                        " pywin32/pillow/numpy/scipy") from exc
 
-from . import xmlio
+from . import instruments, xmlio
 from .config import CONFIG
+from .schematic import interactive_timing, set_sim_time
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)   # 截图坐标按物理像素
 except (OSError, AttributeError):
     pass
 user32 = ctypes.windll.user32
-PANEL_HINTS = ("XSC", "XBP", "XFG", "XMM", "示波器", "波特", "函数", "万用表", "Oscilloscope", "Bode", "Function", "Multimeter")
 
 
 def top_windows(pid=None):
@@ -118,8 +118,9 @@ def zoom_fit(main: int):
 
 
 def panels(pid: int, main: int):
+    hints = instruments.panel_hints()
     return [(h, t) for h, t, c, _ in top_windows(pid)
-            if h != main and c == "#32770" and any(k in t for k in PANEL_HINTS)]
+            if h != main and c == "#32770" and any(k in t for k in hints)]
 
 
 def _longest_run(mask, gap=6):
@@ -246,29 +247,106 @@ def arrange_panels(main: int, pid: int, view: Image.Image):
         occupied[max(y - vy0, 0):y - vy0 + h, max(x - vx0, 0):x - vx0 + w] = True
 
 
-def open_design(ms14: Path):
-    """返回 (主窗口, 进程号, 是否由本次启动)。"""
-    main, pid = find_main(ms14.stem)
-    launched = main is None
-    if launched:
-        subprocess.Popen([CONFIG["multisim_exe"], str(ms14)])
-        deadline = time.time() + 120
-        while main is None and time.time() < deadline:
-            time.sleep(1)
-            main, pid = find_main(ms14.stem)
-        if main is None:
-            raise RuntimeError("等待 Multisim 窗口超时")
-        time.sleep(3)
-    win32gui.ShowWindow(main, win32con.SW_MAXIMIZE)
-    time.sleep(1)
-    zoom_fit(main)
-    time.sleep(1)
-    return main, pid, launched
+class DesignSession:
+    """一轮截图里 Multisim 进程与窗口的所有权：launched=True 才拥有进程，close() 只杀自己启动的、
+    绝不碰复用的用户进程。close() 幂等且自身不抛异常（它常在异常清理路径上跑）；
+    detach() 明确放弃关闭责任（成功完成且 keep_open 时把进程留给用户）。"""
+
+    def __init__(self, ms14: Path):
+        self.ms14 = Path(ms14)
+        self.main = None      # 主窗口 hwnd
+        self.pid = None       # 窗口所属进程
+        self.proc = None      # 自己启动时的 Popen 句柄
+        self.launched = False
+        self.closed = False
+        self.detached = False
+
+    def open(self):
+        main, pid = find_main(self.ms14.stem)
+        self.launched = main is None
+        if self.launched:
+            self.proc = subprocess.Popen([CONFIG["multisim_exe"], str(self.ms14)])
+            deadline = time.time() + 120
+            while main is None and time.time() < deadline:
+                time.sleep(1)
+                main, pid = find_main(self.ms14.stem)
+            if main is None:
+                raise RuntimeError("等待 Multisim 窗口超时")
+            time.sleep(3)
+        self.main, self.pid = main, pid
+        win32gui.ShowWindow(main, win32con.SW_MAXIMIZE)
+        time.sleep(1)
+        zoom_fit(main)
+        time.sleep(1)
+        return self
+
+    @property
+    def owns_window_process(self) -> bool:
+        """窗口进程就是这次 Popen 启动的进程；转交给已运行实例时不算自己的资源。"""
+        return self.launched and self.proc is not None and self.pid == self.proc.pid
+
+    @property
+    def handed_off(self) -> bool:
+        return self.launched and self.proc is not None and self.pid not in (None, self.proc.pid)
+
+    def detach(self):
+        self.detached = True
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if not self.launched or self.detached:
+            return
+        try:
+            if self.proc is not None and self.proc.poll() is None:
+                try:
+                    self.proc.kill()
+                    self.proc.wait(timeout=10)
+                except Exception:
+                    pass
+            if self.proc is not None and self.proc.poll() is None:
+                # 兜底只能杀 Popen 自己启动的 pid；窗口 pid 可能属于转交后的用户进程
+                subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/F"], capture_output=True)
+        except Exception:
+            pass          # 清理路径上杀进程失败不能再抛出，否则掩盖触发清理的原异常
 
 
-def run_once(ms14: Path, out: Path, wait: float, timeout: float):
+@contextlib.contextmanager
+def design_session(ms14: Path):
+    """打开设计并保证收尾：自己启动且未 detach 的进程总会被关掉（包括打开超时、zoom_fit/运行/截图中途
+    异常），复用的用户进程绝不动。"""
+    session = DesignSession(ms14)
+    try:
+        session.open()
+        yield session
+    finally:
+        session.close()
+
+
+@contextlib.contextmanager
+def hidden_panels(pid: int, main: int):
+    """窗口截取电路图前藏起仪器面板（否则面板底下的电路抓不到）；无论中途是否异常都恢复显示。"""
+    candidates = [h for h, _ in panels(pid, main)]
+    hidden = []
+    try:
+        for hwnd in candidates:
+            win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
+            hidden.append(hwnd)
+        yield hidden
+    finally:
+        for hwnd in hidden:
+            try:
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+            except Exception:
+                pass      # 面板可能已被用户关掉：恢复失败不能掩盖正文异常，剩下的面板也要继续恢复
+
+
+def run_once(session: DesignSession, out: Path, wait: float, timeout: float):
+    """在一个已打开的会话里跑一遍 运行→稳定→截图。只管业务结果，进程所有权归 session。"""
+    ms14 = session.ms14
     stem = ms14.stem
-    main, pid, launched = open_design(ms14)
+    main, pid = session.main, session.pid
     result = {"ms14": str(ms14), "images": {}, "warnings": []}
     send_key(main, win32con.VK_F5)
     deadline = time.time() + 15
@@ -302,12 +380,12 @@ def run_once(ms14: Path, out: Path, wait: float, timeout: float):
         path = out / f"{stem}_{name}.png"
         img.save(path)
         result["images"][name] = str(path)
-        if "XSC" in title or "示波器" in title:
+        spec = instruments.spec_for_title(title)
+        if spec is not None and spec.timebase_setting is not None:
             coverage = scope_coverage(img)
             result.setdefault("scope_coverage", {})[name] = round(coverage, 2)
             worst = min(worst, coverage)
-    # 电路图：优先 Multisim 自己的 ExportImage（完整导出，不受窗口缩放/遮挡影响）；
-    # COM 用不了才退回窗口截取（先藏面板，否则面板底下的电路抓不到）
+    # 电路图：优先 Multisim 自己的 ExportImage（完整导出，不受窗口缩放/遮挡影响）；COM 用不了才退回窗口截取
     view = None
     try:
         from . import com
@@ -315,16 +393,12 @@ def run_once(ms14: Path, out: Path, wait: float, timeout: float):
         result["images"]["circuit"] = str(out / f"{stem}_circuit.png")
     except RuntimeError as e:
         result["warnings"].append(f"ExportImage 导出电路图失败：{e}；退回窗口截取")
-        hidden = [h for h, _ in panels(pid, main)]
-        for hwnd in hidden:
-            win32gui.ShowWindow(hwnd, win32con.SW_HIDE)
-        zoom_fit(main)
-        time.sleep(0.8)
-        view = drawing_area(main, grab(main))
-        crop_ink(view).save(out / f"{stem}_circuit.png")
+        with hidden_panels(pid, main):
+            zoom_fit(main)
+            time.sleep(0.8)
+            view = drawing_area(main, grab(main))
+            crop_ink(view).save(out / f"{stem}_circuit.png")
         result["images"]["circuit"] = str(out / f"{stem}_circuit.png")
-        for hwnd in hidden:
-            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
         time.sleep(0.5)
     # 整屏截图：Multisim 切到前台后抓屏，面板按真实位置叠在电路窗口上
     if bring_to_front(main):
@@ -337,47 +411,43 @@ def run_once(ms14: Path, out: Path, wait: float, timeout: float):
         result["images"]["screen"] = str(out / f"{stem}_screen.png")
     else:
         result["warnings"].append("无法把 Multisim 切到前台（截图时请勿操作鼠标键盘），没有生成整屏截图")
-    return result, pid, launched, worst
+    return result, worst
 
 
 def sweep_info(ms14: Path):
     """从文件里读交互式仿真结束时间和示波器一屏时长。"""
-    root = xmlio.load(ms14)
-    diagram = next(root.iter("CIITDiagram"), None)
-    if diagram is None:
-        raise ValueError("文件里没有电路图")
-    state = diagram.get("SimState") or ""
-    _, _, tail = state.partition("DEFAULT_INST_SETTINGS")
-    m = re.search(r"TSTOP:double\{([^}]*)\}", tail)
-    sim_time = float(m.group(1)) if m else None
-    sweep = None
-    for node in root.iter("CSourceSymbolCollectNode"):
-        if (node.get("CompLongName") or "").upper().startswith("&ASCXSC"):
-            for el in node.iter("Element"):
-                if el.get("Key") == "&ASCNI_EWB_TIMEBASE_SCALE_VALUE":
-                    sweep = 10 * float(el.find("CDataElement").get("Data"))
-            break
-    return sim_time, sweep
+    timing = interactive_timing(xmlio.load(ms14))
+    return timing.sim_time, timing.sweep
+
+
+def _finish(session: DesignSession, result: dict, worst: float, keep_open: bool) -> dict:
+    """最终一轮的收尾：覆盖率低就警告；keep_open 时把自己启动的进程 detach 留给用户，
+    否则由 design_session 退出时关闭（复用的用户进程本来就不动）。"""
+    if worst < 0.9:
+        result["warnings"].append(f"示波器波形只占屏幕 {worst:.0%}；可增大 sim_time 后重新生成、重新截图")
+    if session.handed_off and not keep_open:
+        result["warnings"].append("Multisim 把文档交给了已在运行的实例；为避免关闭用户进程，本次没有自动关闭它")
+    if keep_open and session.launched:
+        session.detach()
+    return result
 
 
 def capture(ms14, outdir, wait=1.5, timeout=90, keep_open=False) -> dict:
-    from .builder import set_sim_time
     ms14, out = Path(ms14).resolve(), Path(outdir).resolve()
     out.mkdir(parents=True, exist_ok=True)
     sim_time, sweep = sweep_info(ms14)
-    result, pid, launched, worst = run_once(ms14, out, wait, timeout)
-    if worst < 0.9 and launched and sim_time and sweep and sim_time < 1e20:
-        # 同一电路的扫描起点固定：把结束时间推到这一屏快扫完的位置，再跑一次
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-        time.sleep(2)
-        new_time = sim_time + (0.99 - worst) * sweep
-        set_sim_time(ms14, new_time)
+    with design_session(ms14) as session:
+        result, worst = run_once(session, out, wait, timeout)
+        if not (worst < 0.9 and session.owns_window_process and sim_time and sweep and sim_time < 1e20):
+            return _finish(session, result, worst, keep_open)
         first = result
-        result, pid, launched, worst = run_once(ms14, out, wait, timeout)
+    # 同一电路的扫描起点固定：把结束时间推到这一屏快扫完的位置再跑一次，最多两轮。
+    # 能进这里第一轮一定是自己启动的进程：即使 keep_open 也把它关掉重来，keep_open 只保留最终成功的会话
+    time.sleep(2)
+    new_time = sim_time + (0.99 - worst) * sweep
+    set_sim_time(ms14, new_time)
+    with design_session(ms14) as session:
+        result, worst = run_once(session, out, wait, timeout)
         result["warnings"] = first["warnings"] + result["warnings"]
         result["sim_time_adjusted"] = new_time
-    if worst < 0.9:
-        result["warnings"].append(f"示波器波形只占屏幕 {worst:.0%}；可增大 sim_time 后重新生成、重新截图")
-    if launched and not keep_open:
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True)
-    return result
+        return _finish(session, result, worst, keep_open)
