@@ -29,6 +29,16 @@ LABEL_MARGIN = 96
 uni = xmlio.uni
 
 
+def rename_model_card(text: str, name: str) -> str:
+    """把模型文本定义的名字改成 name，使它与实例引用的模型名一致；名字对不上的实例会被 Multisim 静默丢掉。
+    卡片前可能有注释行（TL084CN 的 TL071），子电路内部还有 .MODEL，所以按行找、优先改 .SUBCKT。"""
+    for kind in ("SUBCKT", "MODEL"):
+        out, n = re.subn(rf"(?im)^((?:&ASC)?[ \t]*\.{kind}[ \t]+)\S+", lambda m: m.group(1) + name, text, count=1)
+        if n:
+            return out
+    return text
+
+
 def _set_param(comp, index: int, value: float, display: str | None = None):
     plist = comp.find(".//CiaParamList")
     doubles, params = plist.findall("./doubles/Item"), plist.findall("./parameters/Item")
@@ -185,8 +195,7 @@ class Builder:
                 new = f"{parts[0]}__{parts[1]}__{self.model_seq[key]}"
                 m.set("LocalName", xmlio.asc(new))
                 if card is not None:
-                    card.set("String", re.sub(r"(?i)^(&ASC\s*\.(?:SUBCKT|MODEL)\s+)\S+", lambda mm: mm.group(1) + new,
-                                              card.get("String", ""), count=1))
+                    card.set("String", rename_model_card(card.get("String", ""), new))
             # 覆盖键先按模型名再按元件名查：LM324AJ 的内部模型叫 LM158_4，用户写的是元件名
             override_key = next((k for k in (parts[0].lower(), part_name.lower())
                                  if k in self.model_override), None)
@@ -196,10 +205,7 @@ class Builder:
                 if card is None:
                     self.warnings.append(f"{parts[0]} 没有可写的模型卡片，spec 的 models 覆盖被忽略")
                 else:
-                    name = xmlio.unasc(m.get("LocalName"))
-                    text = re.sub(r"(?i)^\s*\.(subckt|model)\s+\S+",
-                                  lambda mm: f".{mm.group(1)} {name}", override, count=1)
-                    card.set("String", xmlio.asc(text))
+                    card.set("String", xmlio.asc(rename_model_card(override, xmlio.unasc(m.get("LocalName")))))
 
         kind = refdes[0].upper()
         value_label = apply_value(inst, comp, kind) if inst is not None else None

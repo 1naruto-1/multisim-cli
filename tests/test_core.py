@@ -1,4 +1,5 @@
 """核心功能的离线测试（不需要启动 Multisim）。运行：python -m pytest tests -q"""
+import re
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -346,6 +347,56 @@ def test_model_override_by_part_name(tmp_path):
                             if ".SUBCKT" in (el.get("String") or "").upper()))
     assert "E1 OUT VSM INP INN 10" in card.upper()
     assert not card.lstrip().upper().startswith(".SUBCKT LM324AJ")
+
+
+def _card_defines(model, name):
+    card = xmlio.unasc(model.find("Attributes/Item/CiaCString").get("String"))
+    return re.search(rf"(?im)^\s*\.(?:SUBCKT|MODEL)\s+{re.escape(name)}\s", card) is not None
+
+
+def test_rename_model_card():
+    """卡片前有注释行也要改名；有 .SUBCKT 时改它而不是子电路里的 .MODEL。"""
+    card = "&ASC* SUPPLY VOLTAGE: +/-15V\n.SUBCKT TL071__OPAMP__2 1 2 3 4 5\n.MODEL DX D(IS=800E-18)\n.ENDS"
+    out = builder.rename_model_card(card, "TL071__OPAMP__1")
+    assert out.startswith("&ASC* SUPPLY") and ".SUBCKT TL071__OPAMP__1 1 2 3 4 5" in out
+    assert ".MODEL DX D(IS=800E-18)" in out
+    assert builder.rename_model_card("&ASC.MODEL 1N4728A__ZENER__1 D(IS=5e-12)", "1N4728A__ZENER__2") \
+        == "&ASC.MODEL 1N4728A__ZENER__2 D(IS=5e-12)"
+    assert builder.rename_model_card("* c\n.model DX D\n.subckt OP 1 2\n.ends", "OP__OPAMP__3") \
+        == "* c\n.model DX D\n.subckt OP__OPAMP__3 1 2\n.ends"
+
+
+@needs_library
+def test_same_part_twice_card_names(tmp_path):
+    """TL084CN 的模型卡以注释开头：两个实例的 .SUBCKT 名都要跟各自的模型名一致，
+    否则其中一个实例找不到子电路，被 Multisim 静默丢掉（输出恒为 0）。"""
+    if not Library().resolve("TL084CN"):
+        pytest.skip("库里没有 TL084CN")
+    spec = {"output": str(tmp_path / "two.ms14"),
+            "netlist": "V1 vin 0 DC 1\nXU1 vin o1 vcc vee o1 TL084CN\nXU2 vin o2 vcc vee o2 TL084CN\n"
+                       "V2 vcc 0 DC 12\nV3 0 vee DC 12\n",
+            "layout": {"V1": [150, 300], "XU1": [350, 250], "XU2": [350, 450], "V2": [600, 250], "V3": [600, 450],
+                       "GND": [[150, 400], [600, 350], [600, 560]]}}
+    root = xmlio.load(builder.build(spec)["ms14"])
+    models = [m for m in root.iter("CiModel") if xmlio.unasc(m.get("LocalName")).startswith("TL071")]
+    assert len(models) == 2
+    for m in models:
+        assert _card_defines(m, xmlio.unasc(m.get("LocalName"))), xmlio.unasc(m.get("LocalName"))
+
+
+@needs_library
+def test_model_override_with_leading_comment(tmp_path):
+    """spec 的 models 覆盖文本以注释开头时，.subckt 名同样要改成实例的模型名。"""
+    if not Library().resolve("LM324AJ"):
+        pytest.skip("库里没有 LM324AJ")
+    spec = {"output": str(tmp_path / "ovr.ms14"),
+            "netlist": "V1 vin 0 DC 1\nV2 vcc 0 DC 15\nXU1 vin vout vcc 0 vout LM324AJ\n",
+            "layout": {"V1": [100, 260], "V2": [100, 100], "XU1": [350, 200],
+                       "GND": [[100, 350], [350, 320]]},
+            "models": {"LM324AJ": "* 理想放大\n.subckt LM324AJ inp inn vsp vsm out\nE1 out vsm inp inn 10\n.ends"}}
+    root = xmlio.load(builder.build(spec)["ms14"])
+    model = next(m for m in root.iter("CiModel") if xmlio.unasc(m.get("LocalName")).startswith("LM158_4"))
+    assert _card_defines(model, xmlio.unasc(model.get("LocalName")))
 
 
 @needs_library
