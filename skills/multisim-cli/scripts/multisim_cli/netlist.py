@@ -4,6 +4,7 @@
     R/C/L   R1 a b 1k                       电阻 / 电容 / 电感
     V       V1 a 0 DC 12 | DC 0 AC 1 SIN(0 1 1k) | PULSE(0 5 0 1u 1u 1m 2m)
     I       I1 a 0 DC 1m
+    POT     POT RV1 a wiper b 10k [百分比]
     D/Q/M/J D1 a k 1N4148    Q1 c b e 2N3904    M1 d g s b 2N7000
     X/U     XU1 n1 n2 ... LM324AJ           按 `parts show` 的引脚顺序
             U1 LM555CN GND=0 TRI=n1 ...     按引脚名连接（引脚多的芯片更清楚）
@@ -16,6 +17,7 @@ parse() 单遍返回 NetlistDocument：顶层实例在 instances，顶层 .model
 subckt 内的实例不进 instances，里面的 .model 也只作为 subckt 文本的一部分。
 网络名不区分大小写，0 和 gnd 都是地。
 """
+import math
 import re
 from dataclasses import dataclass, field
 
@@ -41,6 +43,7 @@ class Instance:
     source: dict | None = None      # 电源参数 {"type": "dc"/"sin"/"pulse", ...}
     params: dict = field(default_factory=dict)     # 仪器参数，如 XFG 的 WAVE/FREQ
     line: str = ""
+    percent: float | None = None
 
 
 @dataclass
@@ -106,6 +109,15 @@ def _source(rest: str, refdes: str) -> dict:
 
 def _instance(line: str) -> Instance:
     tokens = line.split()
+    if tokens[0].upper() == "POT":
+        if len(tokens) not in (6, 7) or not re.fullmatch(r"[a-zA-Z][\w-]*", tokens[1]):
+            raise ValueError("电位器写成 POT RV1 端1 滑片 端2 阻值 [百分比]")
+        resistance = units.parse_value(tokens[5])
+        pct = float(tokens[6]) if len(tokens) == 7 else 50.
+        if not math.isfinite(resistance) or resistance <= 0 or not 0 <= pct <= 100:
+            raise ValueError("电位器阻值必须为正且滑片位置在 0..100 之间")
+        return Instance(tokens[1], "POTENTIOMETER_VIRTUAL", [net_name(n) for n in tokens[2:5]],
+                        value=tokens[5], percent=pct, line=line)
     ref = tokens[0]
     key = ref.upper()
     inst = Instance(refdes=ref, part="", line=line)
@@ -196,12 +208,13 @@ def parse(text: str) -> NetlistDocument:
             continue
         if line.startswith("."):
             continue
-        ref = line.split()[0]
+        inst = _instance(line)
+        ref = inst.refdes
         key = ref.upper()
         if key in seen:
             raise ValueError(f"位号重复：{ref}")
         seen.add(key)
-        instances.append(_instance(line))
+        instances.append(inst)
     if subckt:
         raise ValueError(f".subckt {subckt[0].split()[1]} 没有 .ends 收尾")
     return NetlistDocument(instances, models)

@@ -142,7 +142,9 @@ def clear(element: ET.Element) -> None:
 
 def transform(el: ET.Element, x: float, y: float, translation: bool = True):
     """对坐标应用元素的 2×3 Transformer 矩阵；translation=False 时只取旋转/缩放部分。"""
-    g = lambda k, d: float(el.get("Transformer-" + k, d))
+    def g(k, d):
+        return float(el.get("Transformer-" + k, d))
+
     return (x * g("M00", "1") + y * g("M10", "0") + (g("M20", "0") if translation else 0),
             x * g("M01", "0") + y * g("M11", "1") + (g("M21", "0") if translation else 0))
 
@@ -154,11 +156,11 @@ def find_tag(root: ET.Element, tag: str):
 class IdAllocator:
     """新对象 ID：从一个不与模板冲突的大数开始递增（Multisim 只要求文件内唯一）。"""
 
-    def __init__(self, start: int = 900_000_000):
-        self._next = itertools.count(start)
+    def __init__(self, start: int = 900_000_000, *, reserved=()):
+        self._next = (key for key in map(str, itertools.count(start)) if key not in reserved)
 
     def __call__(self) -> str:
-        return str(next(self._next))
+        return next(self._next)
 
 
 ID_ATTRS = ("ID", "CiID")

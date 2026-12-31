@@ -42,14 +42,10 @@ def _timeout(text):
     return seconds
 
 
-def _floats(text, counts=None):
-    from . import units
-    vals = [units.parse_value(t) for t in text.split(",")]
-    if not all(math.isfinite(v) for v in vals):
-        raise ValueError(f"参数 {text!r} 必须是有限数值")
-    if counts and len(vals) not in counts:
-        raise ValueError(f"参数 {text!r} 的个数不对")
-    return vals
+def _report(result):
+    _out(result)
+    if not result["ok"]:
+        sys.exit(2)
 
 
 def cmd_parts(a):
@@ -143,45 +139,64 @@ def cmd_inspect(a):
     _out(check.inspect(a.ms14))
 
 
+def _settings(a):
+    spec = {"op": a.op, "ac": a.ac, "freq": a.freq, "tran": a.tran, "nets": a.nets,
+            "in": a.in_, "out": a.out, "at": a.at}
+    return {k: v for k, v in spec.items() if v is not None}
+
+
 def cmd_sim(a):
     from . import sim
-    nets = [n.strip() for n in (a.nets or "").split(",") if n.strip()]
-    ac = None
-    if a.ac is not None:
-        v = _floats(a.ac, (2, 3))
-        if not 0 < v[0] < v[1] or (len(v) == 3 and (v[2] <= 0 or not v[2].is_integer())):
-            raise ValueError("--ac 需要 0 < 起始频率 < 终止频率，每十倍频点数必须是正整数")
-        ac = (v[0], v[1], int(v[2]) if len(v) > 2 else 100)
-    tran = None
-    if a.tran is not None:
-        v = _floats(a.tran, (1, 2))
-        if any(x <= 0 for x in v):
-            raise ValueError("--tran 的时长和采样率必须是正数")
-        tran = (v[0], v[1] if len(v) > 1 else None)
-    for option, name in (("--out", a.out), ("--in", a.in_)):
-        if name is not None and not name.strip():
-            raise ValueError(f"{option} 网络名不能为空")
-    if (a.out or a.in_ or a.at) and not ac:
-        raise ValueError("--out/--in/--at 只在 --ac 时使用")
-    if (a.in_ or a.at) and not a.out:
-        raise ValueError("--in/--at 需要指定 --out 输出网络")
-    at = _floats(a.at) if a.at is not None else ()
-    if ac and any(not ac[0] <= f <= ac[1] for f in at):
-        raise ValueError("--at 查询频率必须在 --ac 指定的扫频范围内")
-    if not (a.op or ac or tran):
-        raise ValueError("至少选一种分析：--op / --ac / --tran")
-    _out(sim.run(a.ms14, nets, op=a.op, ac=ac, tran=tran, ac_out=a.out, ac_in=a.in_,
-                 at=at, csv_dir=a.csv, timeout=a.timeout))
+    from .options import options
+    _out(sim.run(a.ms14, **options(_settings(a)), csv_dir=a.csv, timeout=a.timeout,
+                 plot=a.plot, max_points=a.max_points))
 
 
-def cmd_spice(a):
-    from . import sim
-    r = sim.spice(Path(a.cir).read_text(encoding="utf-8"), a.cmd, timeout=a.timeout)
-    vectors = r.pop("vectors", None)
-    if vectors:
-        r["vectors"] = {k: {"points": len(v), "first": v[0] if not isinstance(v[0], complex) else str(v[0]),
-                            "last": v[-1] if not isinstance(v[-1], complex) else str(v[-1])} for k, v in vectors.items()}
-    _out(r)
+def cmd_raw(a):
+    from . import sim, waves
+    waves.indices(1, a.max_points)
+    if (a.csv is not None and Path(a.csv).suffix.lower() != ".csv") or (
+            a.plot is not None and Path(a.plot).suffix.lower() != ".svg"):
+        raise ValueError("--csv 和 --plot 需要对应的 .csv / .svg 扩展名")
+    if a.command == "spice":
+        waves.check_targets(a.cir, a.csv, a.plot)
+        result = sim.spice(Path(a.cir).read_text(encoding="utf-8-sig"), a.cmd, timeout=a.timeout)
+        vectors = result.pop("vectors")
+    else:
+        result = {"raw": a.raw}
+        vectors = sim.read_raw(a.raw)
+    result.update(waves.export_raw(vectors, result["raw"], a.csv, a.plot, a.max_points))
+    _out(result)
+
+
+def cmd_compare(a):
+    from .waves import compare
+    _report(compare(a.expected, a.actual, atol=a.atol, rtol=a.rtol, resample=a.resample))
+
+
+def _requirements(path):
+    from .options import load_request
+    doc = load_request(path)
+    if not isinstance(doc, dict):
+        raise ValueError("验收要求必须为对象")
+    return doc
+
+
+def cmd_verify(a):
+    from . import verify
+    _report(verify.run(a.ms14, _requirements(a.requirements), csv_dir=a.csv, timeout=a.timeout))
+
+
+def cmd_batch(a):
+    from . import experiments
+    _report(experiments.batch(a.manifest, a.output, timeout=a.timeout))
+
+
+def cmd_sweep(a):
+    from . import experiments
+    requirements = _requirements(a.requirements) if a.requirements is not None else None
+    _report(experiments.sweep(a.ms14, a.output, a.param, values=a.values, tolerance=a.tolerance_pct,
+                              settings=_settings(a), requirements=requirements, timeout=a.timeout))
 
 
 def cmd_capture(a):
@@ -216,6 +231,25 @@ def cmd_codec(a):
     data = Path(a.src).read_bytes()
     Path(a.dst).write_bytes(codec.decode(data) if a.command == "decode" else codec.encode(data))
     _out({"written": a.dst})
+
+
+def _analysis_args(s):
+    s.add_argument("--nets", help="测量网络，逗号分隔")
+    s.add_argument("--op", action="store_true", default=None, help="直流工作点")
+    ac = s.add_mutually_exclusive_group()
+    ac.add_argument("--ac", help="交流扫描：起始,终止[,每十倍频点数]，如 10,100k,100")
+    ac.add_argument("--freq", help="原生交流单频分析，如 1k（非插值）")
+    s.add_argument("--out", help="交流：输出网络")
+    s.add_argument("--in", dest="in_", help="交流：输入网络，给出时按 out/in 求传递函数")
+    s.add_argument("--at", help="交流扫描中要读数的频率，逗号分隔")
+    s.add_argument("--tran", help="瞬态：时长[,采样率]，如 10m")
+    s.add_argument("--timeout", type=_timeout, help="每个 COM 子进程的超时秒数（默认 300）")
+
+
+def _exports(s, directory=False):
+    s.add_argument("--csv", help="CSV 输出目录" if directory else "CSV 输出文件")
+    s.add_argument("--plot", help="SVG 波形图文件，交流使用对数频率轴")
+    s.add_argument("--max-points", type=int, help="每份导出最多保留的点数（含首尾），不影响数值分析")
 
 
 def main(argv=None):
@@ -261,24 +295,55 @@ def main(argv=None):
     s.add_argument("ms14")
     s.set_defaults(func=cmd_inspect)
 
-    s = sub.add_parser("sim", help="对 .ms14 做直流工作点 / 交流扫描 / 瞬态分析")
+    s = sub.add_parser("sim", help="对 .ms14 做直流工作点 / 单频交流 / 交流扫描 / 瞬态分析")
     s.add_argument("ms14")
-    s.add_argument("--nets", help="要测的网络，逗号分隔；缺省测全部网络")
-    s.add_argument("--op", action="store_true", help="直流工作点")
-    s.add_argument("--ac", help="交流扫描：起始,终止[,每十倍频点数]，如 10,100k,100")
-    s.add_argument("--out", help="交流：输出网络")
-    s.add_argument("--in", dest="in_", help="交流：输入网络（给出时按 out/in 求传递函数）")
-    s.add_argument("--at", help="交流：要读数的频率，逗号分隔")
-    s.add_argument("--tran", help="瞬态：时长[,采样率]，如 10m")
-    s.add_argument("--csv", help="把数据点写成 CSV 的目录")
-    s.add_argument("--timeout", type=_timeout, help="COM 子进程超时秒数（默认 300）")
+    _analysis_args(s)
+    _exports(s, directory=True)
     s.set_defaults(func=cmd_sim)
 
     s = sub.add_parser("spice", help="用 Multisim 的命令行引擎运行任意 SPICE 网表")
     s.add_argument("cir")
     s.add_argument("--cmd", action="append", required=True, help='分析命令，如 "tran 1u 10m"，可写多个')
     s.add_argument("--timeout", type=_timeout, default=120, help="引擎等待秒数（默认 120）")
-    s.set_defaults(func=cmd_spice)
+    _exports(s)
+    s.set_defaults(func=cmd_raw)
+
+    s = sub.add_parser("raw", help="离线读取 SPICE3 文本 RAW 并导出 CSV/SVG")
+    s.add_argument("raw")
+    _exports(s)
+    s.set_defaults(func=cmd_raw)
+
+    s = sub.add_parser("compare", help="回归比较两份 CSV 或 RAW，默认严格对齐采样轴")
+    s.add_argument("expected")
+    s.add_argument("actual")
+    s.add_argument("--atol", type=float, default=1e-9)
+    s.add_argument("--rtol", type=float, default=0.)
+    s.add_argument("--resample", action="store_true", help="允许在实际波形覆盖范围内线性重采样")
+    s.set_defaults(func=cmd_compare)
+
+    s = sub.add_parser("verify", help="按 JSON 中的工作点、增益、截止频率或瞬态指标验收")
+    s.add_argument("ms14")
+    s.add_argument("requirements")
+    s.add_argument("--csv", help="输出目录")
+    s.add_argument("--timeout", type=_timeout)
+    s.set_defaults(func=cmd_verify)
+
+    s = sub.add_parser("batch", help="按 JSON 清单串行仿真，各工程独立副本")
+    s.add_argument("manifest")
+    s.add_argument("--output", required=True, help="新的结果目录")
+    s.add_argument("--timeout", type=_timeout)
+    s.set_defaults(func=cmd_batch)
+
+    s = sub.add_parser("sweep", help="在副本上扫描虚拟 R/C/L 的值或枚举容差角点")
+    s.add_argument("ms14")
+    s.add_argument("--param", required=True, help="位号；容差分析可逗号分隔")
+    group = s.add_mutually_exclusive_group(required=True)
+    group.add_argument("--values", help="逐项仿真的数值，如 1k,2k,5k")
+    group.add_argument("--tolerance-pct", help="容差百分比，如 5 或 5,10")
+    s.add_argument("--output", required=True, help="新的结果目录")
+    s.add_argument("--requirements", help="复用 verify 验收要求，替代仿真参数")
+    _analysis_args(s)
+    s.set_defaults(func=cmd_sweep)
 
     s = sub.add_parser("capture", help="打开 Multisim 运行仿真，截取电路、仪器面板和整屏")
     s.add_argument("ms14")
@@ -302,7 +367,7 @@ def main(argv=None):
     args = None
     try:
         args = p.parse_args(argv)
-        from . import config                # config.json 的键名校验对所有命令生效，不能靠传递导入碰运气
+        from . import config  # noqa: F401  明确触发 config.json 校验
         args.func(args)
     except Exception as exc:
         # Agent 只读 stdout；保留原 error 字符串，诊断栈只走显式开启的 stderr。
@@ -310,7 +375,10 @@ def main(argv=None):
             traceback.print_exc()
         code = _error_code(exc, args.command if args else None)
         message = str(exc) if code == "USAGE" else f"{type(exc).__name__}: {exc}"
-        _out({"ok": False, "code": code, "error": message})
+        result = {"ok": False, "code": code, "error": message}
+        if getattr(exc, "diagnostic", None):
+            result["diagnostic"] = exc.diagnostic
+        _out(result)
         sys.exit(2 if code == "USAGE" else 1)
 
 

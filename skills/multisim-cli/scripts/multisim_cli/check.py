@@ -5,9 +5,10 @@
 - 布局：元件互相重叠、导线穿过元件、不同网络的导线交叉、元件超出图纸。
 """
 import re
+from collections import Counter, defaultdict
 
-from . import symbol, xmlio
-from .schematic import identity
+from . import geometry, symbol, xmlio
+from .schematic import identity, main_diagram, transformed_points
 from .topology import Circuit
 
 
@@ -37,14 +38,25 @@ def check_root(root, expected: dict[str, set[str]] | None = None) -> dict:
     diagram = next(root.iter("CIITDiagram"), None)
     if diagram is None:
         raise ValueError("文件里没有电路图（CIITDiagram）")
-    width = float(diagram.get("PageWidth", "11")) * 96
-    height = float(diagram.get("PageHeight", "8.5")) * 96
+    try:
+        main = main_diagram(root)
+    except ValueError:
+        main = None
+    page = main.diagram if main is not None else diagram
+    width = float(page.get("PageWidth", "11")) * 96
+    height = float(page.get("PageHeight", "8.5")) * 96
     boxes = {}
     for sym in c.symbols.values():
-        comp = c.comps.get(sym[0].get("CiComponent"))
-        if comp is None:
+        if not c.in_main_diagram(sym):
             continue
-        box = symbol.bbox(sym)
+        comp = c.comps.get(sym[0].get("CiComponent"))
+        if comp is None or not c.in_main_diagram(comp):
+            continue
+        try:
+            box = symbol.bbox(sym)
+        except (TypeError, ValueError):
+            warnings.append(f"符号 {sym.get('ID')} 的坐标无效，未纳入布局检查")
+            continue
         if box is None:
             continue
         name = xmlio.unasc(comp[0].get("LocalName"))
@@ -60,11 +72,8 @@ def check_root(root, expected: dict[str, set[str]] | None = None) -> dict:
             bx0, by0, bx1, by1 = boxes[b]
             if min(ax1, bx1) - max(ax0, bx0) > 4 and min(ay1, by1) - max(ay0, by0) > 4:
                 warnings.append(f"{a} 与 {b} 重叠")
-    segs = []
-    for w in c.wires.values():
-        net = c.node_names.get(w[0].get("Node"), "?")
-        pts = [(float(p.get("X")), float(p.get("Y"))) for p in w[0].find("Points")]
-        segs.extend((net, a, b) for a, b in zip(pts, pts[1:]))
+    segs, warnings_geom = _wire_geometry(c)
+    warnings.extend(warnings_geom)
     crossings = 0
     for i, (na, a, b) in enumerate(segs):
         for nb, p, q in segs[i + 1:]:
@@ -81,6 +90,67 @@ def check_root(root, expected: dict[str, set[str]] | None = None) -> dict:
         warnings.append(f"不同网络的导线交叉 {crossings} 处")
     return {"ok": not problems, "problems": problems, "warnings": warnings, "crossings": crossings,
             "nets": {k: sorted(v, key=_ref_key) for k, v in nets.items()}}
+
+
+def _wire_geometry(c):
+    """主图导线的自检线段与非致命几何告警；真实样例存在陈旧 CODPin 坐标，故不改 check.ok。"""
+    warnings, segs = [], []
+    net_segs, end_counts, records = defaultdict(list), defaultdict(Counter), []
+    for item in c.main_wire_items():
+        el = item[0]
+        label = item.get("CiID") or item.get("ID") or "(无键)"
+        net = c.node_names.get(el.get("Node"))
+        group = net if net is not None else f"__unknown_node_{id(item)}"
+        net_label = net if net is not None else "?"
+        pts = transformed_points(el)
+        if pts is None:
+            warnings.append(f"网络 {net_label} 的导线 {label} Points 缺失、为空或坐标非有限数值（未纳入交叉检查）")
+            continue
+        segments = [(a, b) for a, b in zip(pts, pts[1:])
+                    if not geometry.point_near(a, b, geometry.TOLERANCE)]
+        if any(abs(a[0] - b[0]) > geometry.TOLERANCE and abs(a[1] - b[1]) > geometry.TOLERANCE
+               for a, b in segments):
+            warnings.append(f"网络 {net_label} 的导线 {label} 含非正交（对角）线段")
+        net_segs[group].extend(segments)
+        end_counts[group].update({(round(x, 6), round(y, 6)) for x, y in (pts[0], pts[-1])})
+        records.append((label, net_label, group, pts, el.get("Connect1"), el.get("Connect2")))
+        segs.extend((net_label, a, b) for a, b in segments)
+
+    symbol_pins = c.symbol_pin_positions()
+    for label, net_label, group, pts, c1, c2 in records:
+        end_items = [("起点", c1, pts[0]), ("终点", c2, pts[-1])]
+        seen = set()
+        for end_name, cid, q in end_items:
+            key = (round(q[0], 6), round(q[1], 6))
+            if key in seen:
+                continue
+            seen.add(key)
+            target = c.items.get(cid) if cid else None
+            if target is None or target.get("Class") != "CODPinComp":
+                continue
+            raw = geometry.finite_point((target[0].get("CenterX"), target[0].get("CenterY")))
+            link = target[0].find("ConnectList/Item")
+            sym_pos = symbol_pins.get(link.get("ID")) if link is not None else None
+            near_pin = ((raw is not None and geometry.point_near(q, raw, geometry.TOLERANCE))
+                        or (sym_pos is not None and geometry.point_near(q, sym_pos, 2.0)))
+            if near_pin or _at_junction(q, group, net_segs, end_counts, geometry.TOLERANCE):
+                continue
+            ref = sym_pos if sym_pos is not None else raw
+            if ref is None:
+                warnings.append(f"网络 {net_label} 的导线 {label} {end_name}连接点缺少有效坐标")
+                continue
+            warnings.append(f"网络 {net_label} 的导线 {label} {end_name}端点 ({q[0]:g}, {q[1]:g}) "
+                            f"偏离所接连接点 ({ref[0]:g}, {ref[1]:g}) 且不在结点处")
+    return segs, warnings
+
+
+def _at_junction(q, group, net_segs, end_counts, tolerance):
+    key = (round(q[0], 6), round(q[1], 6))
+    if end_counts[group][key] > 1:
+        return True
+    return any(not (geometry.point_near(q, a, tolerance) or geometry.point_near(q, b, tolerance))
+               and geometry.point_on_segment(q, a, b, tolerance)
+               for a, b in net_segs[group])
 
 
 def _cross(a, b, p, q):
@@ -132,6 +202,14 @@ def inspect(path) -> dict:
             params = plist.findall("./parameters/Item")
             value = xmlio.unasc(params[1].get("Value")) if len(params) > 1 else None
         item = {"refdes": name, "part": ident[0], "family": ident[1], "value": value}
+        if plist is not None and ident[0] == "POTENTIOMETER_VIRTUAL":
+            params = plist.findall("./parameters/Item")
+            if len(params) > 5:
+                item["value"] = xmlio.unasc(params[5].get("Value"))
+            if sym is not None:
+                caption = sym.find(".//CIITVariableSymText")
+                if caption is not None:
+                    item["wiper"] = xmlio.unasc(caption.get("Output"))
         if pos:                                      # 近似引脚中心，可直接写进 spec 的 layout
             item["pos"] = pos
         comps.append(item)

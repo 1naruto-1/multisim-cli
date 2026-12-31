@@ -6,12 +6,18 @@
 
 | 项 | 用途 | 没有时 |
 |---|---|---|
-| NI Multisim 14.x（已授权，含官方示例） | 一切 | 只能用 `check` / `inspect` / `decode` / `encode` |
+| NI Multisim 14.x（已授权，含官方示例） | 原生操作与本地采集 | 可用 `raw` / `compare` / `check` / `inspect` / `decode` / `encode` |
 | Python 3.10+（任意位数） | 运行本工具；核心功能只用标准库 | — |
-| 32 位 Python + pywin32（`python32`） | Multisim 14 的自动化接口是 32 位进程内组件：`preview`、`build --preview`、`sim`、`spice`、`parts init/fetch` | 这些命令报错并提示运行 `doctor` |
+| 32 位 Python + pywin32（`python32`） | Multisim 14 的自动化接口是 32 位进程内组件：`preview`、`build --preview`、`sim`、`verify`、`batch`、`sweep`、`spice`、`parts init/fetch` | 这些命令报错并提示运行 `doctor` |
 | 当前 Python 里的 pywin32、Pillow、numpy、scipy | `capture` 截图 | 只有 `capture` 不可用 |
-| 元件库（`parts init` 生成） | `build`、`sim`、`parts` | 必须先建库 |
+| 元件库（`parts init` 生成） | `build`、`sim`、`verify`、`batch`、`sweep`、`parts` | 必须先建库 |
 | Node.js + `electronics-workbench-decoder` | `parts fetch` 读主元件库索引 | 只有 `parts fetch` 不可用（`doctor` 里此项不计入 `ok`） |
+
+### 自动化故障排查
+
+`doctor` 的 `com_registration` 只读检查 32 位 ProgID、CLSID、InprocServer32 和 MSInterface.dll，不激活 COM，不判断授权。若只有 64 位注册（`wrong_view`）、缺少 DLL 或注册不全，应使用 NI 安装器修复，不要手改注册表。通过这项检查不等于仿真已验证。
+
+原生操作失败看 `diagnostic.stage`、`reason`、可选 `hresult` 和 `fix`。`access_denied` 不等于拒绝授权；只有明确的授权错误才是 `license_rejected`。`busy` 时先确认已有任务，`wrong_circuit` 时核对返回的工程，超时或 worker 异常退出时不能假定原操作未执行。仅读取遇到短暂忙碌时有限重试，不重复派发仿真。预览图写入同目录暂存区，通过完整性及 Windows 解码检查后才替换旧 PNG。
 
 ## 首次安装
 

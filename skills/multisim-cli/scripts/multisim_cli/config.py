@@ -24,6 +24,45 @@ CONFIG_PATH = HOME / "config.json"
 _COM_CLSID = r"WOW6432Node\CLSID\{D9CBB7A1-6AD6-438B-AD1B-42FB2DB00CAE}\InprocServer32"   # MultisimApp
 
 
+def com_registration(prog_id, registry=None):
+    """仅检查 32 位 COM 注册链；不激活服务，也不据注册状态猜测授权。"""
+    if registry is None:
+        if os.name != "nt":
+            return {"status": "unsupported"}
+        import winreg as registry
+
+    def read(key, view=registry.KEY_WOW64_32KEY):
+        try:
+            with registry.OpenKey(registry.HKEY_CLASSES_ROOT, key, 0, registry.KEY_READ | view) as h:
+                value = registry.QueryValue(h, None)
+                return value.strip() if isinstance(value, str) else ""
+        except FileNotFoundError:
+            return ""
+
+    try:
+        key = prog_id + r"\CLSID"
+        clsid = read(key)
+        if not clsid:
+            cur = read(prog_id + r"\CurVer")
+            if re.fullmatch(re.escape(prog_id) + r"\.\d{1,4}", cur, re.I):
+                clsid = read(cur + r"\CLSID")
+                if clsid and read(rf"CLSID\{clsid}\ProgID").casefold() != cur.casefold():
+                    return {"status": "invalid_clsid"}
+        if not clsid:
+            return {"status": "wrong_view" if read(key, registry.KEY_WOW64_64KEY) else "missing"}
+        if not re.fullmatch(r"\{[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\}", clsid, re.I):
+            return {"status": "invalid_clsid"}
+        server = read(rf"CLSID\{clsid}\InprocServer32")
+        if not server:
+            return {"status": "missing_server"}
+        dll = Path(os.path.expandvars(server.strip('"')))
+        ok = (dll.is_absolute() and not str(dll).startswith(("\\\\", "//"))
+              and dll.name.lower() == "msinterface.dll" and dll.is_file())
+        return {"status": "registered" if ok else "missing_binary", "dll": str(dll), "clsid": clsid}
+    except OSError:
+        return {"status": "unreadable"}
+
+
 def _install() -> tuple[str, str, str]:
     """multisim.exe、官方示例目录、主元件库的路径：按注册表里的安装目录和版本找，找不到时用 14.0 默认。"""
     try:

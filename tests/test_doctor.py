@@ -30,6 +30,7 @@ def _patch_paths_ok(tmp_path, monkeypatch):
         f.write_text("", encoding="utf-8")
         monkeypatch.setitem(doctor.CONFIG, key, str(f))
     monkeypatch.setitem(doctor.CONFIG, "work_dir", "C:/msim_work")
+    monkeypatch.setattr(doctor, "com_registration", lambda _: {"status": "registered"})
 
 
 def _fake_setup_env(monkeypatch):

@@ -54,7 +54,7 @@ def shell_from_blank(blank: Path) -> "xmlio.ET.Element":
             node = main.circuit_item.find(f"./CiCircuit/{name}")
             if node is not None:
                 xmlio.clear(node)
-    for tag in ("InstrumentsData", "CIRToInfoMap", "TriggerSet"):
+    for tag in ("InstrumentsData", "CIRToInfoMap", "RefDesPrefixUsageMap", "TriggerSet"):
         for node in root.iter(tag):
             xmlio.clear(node)
     return root

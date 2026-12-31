@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from . import parts
-from .config import CONFIG, CONFIG_PATH, HOME, PACKAGE_DIR
+from .com import PROG_ID
+from .config import CONFIG, CONFIG_PATH, HOME, PACKAGE_DIR, com_registration
 
 _UV32 = "cpython-3.12-windows-x86-none"
 
@@ -31,6 +32,15 @@ def _item(name, ok, detail, fix=None, needed_by=None, required=True):
 
 
 _SETUP = f"{_self_cmd()} setup"
+
+
+def _registration():
+    info = com_registration(PROG_ID)
+    status = info["status"]
+    fix = {"unsupported": "原生 COM 操作需要 Windows + Multisim 14",
+           "unreadable": "检查当前账户是否能读取 32 位 COM 注册表"}.get(
+               status, "请用 NI 安装器修复 Multisim 32 位自动化组件和 MSInterface.dll；不要手动改注册表")
+    return _item("com_registration", status == "registered", info, fix, "preview / sim / spice / parts init|fetch")
 
 
 def _python32():
@@ -167,7 +177,7 @@ def run() -> dict:
     work = CONFIG["work_dir"]
     checks = paths + [
         _item("work_dir", " " not in work, work, f"在 {CONFIG_PATH} 里把 work_dir 设为不含空格的路径", "sim / spice"),
-        _python32(), _capture_deps(), _library(), _node(),
+        _registration(), _python32(), _capture_deps(), _library(), _node(),
     ]
     return {"ok": all(c["ok"] for c in checks if c["required"]), "home": str(HOME), "config": str(CONFIG_PATH),
             "config_exists": CONFIG_PATH.is_file(), "checks": checks}

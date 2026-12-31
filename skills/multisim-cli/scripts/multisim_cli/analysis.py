@@ -4,6 +4,93 @@ import math
 from bisect import bisect_left
 
 
+MAX_POINTS = 1_000_000
+
+
+def requests(op=False, ac=None, tran=None, frequency=None):
+    jobs = []
+    if op:
+        jobs.append({"type": "op"})
+    if ac is not None:
+        start, stop, points = ac
+        if (frequency is not None or not 0 < start < stop or not math.isfinite(stop)
+                or type(points) is not int or not 1 <= points <= 10000):
+            raise ValueError("--ac 需要递增的正频率和 1..10000 个点/十倍频，不能与 --freq 同用")
+        if not 1 <= _intervals(start, stop, points) < MAX_POINTS:
+            raise ValueError("交流扫描范围过窄或点数超限")
+        jobs.append({"type": "ac", "start": start, "stop": stop, "points": points})
+    if frequency is not None:
+        if not math.isfinite(frequency) or frequency <= 0:
+            raise ValueError("--freq 需要有限正频率")
+        jobs.append({"type": "ac", "frequency": frequency})
+    if tran is not None:
+        duration, rate = tran
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("--tran 时长必须是有限正数")
+        rate = 2000 / duration if rate is None else rate
+        if not math.isfinite(rate) or not 1 <= duration * rate < MAX_POINTS:
+            raise ValueError("--tran 采样率无效或采样点数超限")
+        jobs.append({"type": "tran", "time": duration, "rate": rate})
+    if not jobs:
+        raise ValueError("至少选一种分析：--op / --ac / --freq / --tran")
+    return jobs
+
+
+def _intervals(start, stop, points):
+    return math.floor(points * (math.log10(stop) - math.log10(start)) + 1e-9)
+
+
+def _check_axis(job, axis):
+    if job["type"] == "op":
+        if len(axis) != 1:
+            raise ValueError("直流工作点应恰好返回一个采样点")
+    elif job["type"] == "tran":
+        duration, rate = job["time"], job["rate"]
+        if len(axis) < 2 or abs(axis[0]) > min(1e-12, duration * 1e-7):
+            raise ValueError("瞬态时间轴起点不为零或样本不足")
+        if not math.isclose(axis[-1], duration, rel_tol=1e-7):
+            # Multisim 14.2 可返回 [0, duration) 的等间隔采样；不放宽对截断数据的检查。
+            count = math.ceil(duration * rate - 1e-9)
+            if len(axis) != count or any(not math.isclose(t, i / rate, rel_tol=1e-8)
+                                         for i, t in enumerate(axis)):
+                raise ValueError("瞬态时间轴未覆盖请求时长或采样网格不完整")
+    elif "frequency" in job:
+        if len(axis) != 1 or not math.isclose(axis[0], job["frequency"], rel_tol=1e-9):
+            raise ValueError("单频交流分析返回了错误的频点")
+    else:
+        start, stop, ppd = job["start"], job["stop"], job["points"]
+        if len(axis) != _intervals(start, stop, ppd) + 1 or any(
+                not math.isclose(x, 10 ** (math.log10(start) + i / ppd), rel_tol=1e-7)
+                for i, x in enumerate(axis)):
+            raise ValueError("交流分析的频率轴或点数与请求不符")
+
+
+def validate_results(jobs, results, outputs):
+    if not isinstance(results, list) or len(jobs) != len(results):
+        raise ValueError("仿真分析结果不完整")
+    checked = {}
+    for job, result in zip(jobs, results):
+        kind = job["type"]
+        data = result.get("data")
+        if (result.get("type") != kind or result.get("missing") or result.get("timed_out")
+                or not isinstance(data, dict) or set(data) != set(outputs.values())):
+            raise ValueError(f"{kind} 分析输入/输出探针数据不完整：{result.get('missing')} {result.get('last_error', '')}")
+        expected = {"ac": (3,), "op": (1, 2), "tran": (2,)}[kind]
+        traces = {}
+        for net, name in outputs.items():
+            rows = data[name]
+            if (not isinstance(rows, list) or len(rows) not in expected or not rows[0]
+                    or len(rows[0]) > MAX_POINTS or any(len(row) != len(rows[0]) for row in rows)
+                    or any(type(v) not in (float, int) or not math.isfinite(v) for row in rows for v in row)):
+                raise ValueError(f"{kind} 分析输出 {net} 的数据矩阵无效")
+            _check_axis(job, rows[0])
+            if kind == "tran" and traces and rows[0] != next(iter(traces.values()))[0]:
+                raise ValueError("瞬态分析各网络的时间轴不一致")
+            traces[net] = rows
+        checked[kind] = traces
+    return checked
+
+
 def _validate_frequency(freq):
     if not freq or any(not math.isfinite(f) or f <= 0 for f in freq) or any(
             a >= b for a, b in zip(freq, freq[1:])):

@@ -25,7 +25,7 @@ def analyze(tmp_path, monkeypatch):
                                  "last_error": "probe missing"}]}
 
         monkeypatch.setattr(com, "call", call)
-        return sim.run(options.pop("source", "rc.ms14"), [], lib=object(), ac=(10, 100, 100),
+        return sim.run(options.pop("source", "rc.ms14"), [], lib=object(), ac=(10, 100, 1),
                        ac_out="out", at=[100], **options)
 
     run.files = files
@@ -114,7 +114,8 @@ def test_spice_results_survive_subsequent_jobs(tmp_path, monkeypatch):
         work = Path(job["work"])
         work.mkdir(exist_ok=True, parents=True)
         raw = work / "result.raw"
-        raw.write_text("Variables:\n0 time time\nValues:\n0 " + job["netlist"])
+        raw.write_text("Plotname: Transient\nNo. Variables: 1\nNo. Points: 1\n"
+                       "Variables:\n0 time time\nValues:\n0 " + job["netlist"])
         return {"raw": str(raw), "log": ""}
 
     monkeypatch.setattr(com, "call", call)

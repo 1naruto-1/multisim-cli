@@ -5,12 +5,13 @@ Schematic 是构造时刻拍下的索引快照：键控索引（items）和分�
 builder 生成期自己维护增量，不长期持有本视图。符号分普通与动画两层：普通优先，
 动画只在没有普通符号时充当替身。TSTOP 只认 DEFAULT_INST_SETTINGS 之后的第一个。
 """
+import math
 import re
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from typing import NamedTuple
 
-from . import instruments, xmlio
+from . import geometry, instruments, symbol, xmlio
 
 
 class MainDiagram(NamedTuple):
@@ -290,33 +291,136 @@ class Schematic:
                 connector_port[conn.get("ID")] = pin.get("PortID")
         return connector_port
 
-    def wire_paths(self):
-        """主图探针可用的 {小写网络名: [折线点列, ...]}，不混入未识别网络和子电路坐标。"""
-        out = {}
+    def _main_scope(self):
+        """(主图或 None, 其它 CIITDiagram 内全部节点 id 集合, 主 CiCircuit ID)。"""
+        cached = self.__dict__.get("_main_scope_cache")
+        if cached is not None:
+            return cached
+        try:
+            main = main_diagram(self.root)
+        except ValueError:
+            main = None
+        main_id = main.diagram if main is not None else first_diagram(self.root)
+        other_ids = set()
+        for diagram in self.root.iter("CIITDiagram"):
+            if diagram is not main_id:
+                other_ids.update(id(node) for node in diagram.iter())
+        circuits = self.by_class.get("CiCircuit", ())
+        circuit_id = (main.circuit_item.get("CiID") if main is not None
+                      else circuits[0].get("CiID") if circuits else None)
+        self._main_scope_cache = (main, other_ids, circuit_id)
+        return self._main_scope_cache
+
+    def in_main_diagram(self, item):
+        """对象不属于其它子电路图，且未显式声明到其它 Circuit。"""
+        _, other_ids, circuit_id = self._main_scope()
+        if id(item) in other_ids:
+            return False
+        body = item[0] if len(item) else item
+        scope = body.get("Circuit")
+        return not (scope and circuit_id and scope != circuit_id)
+
+    def main_wire_items(self):
+        """主电路图范围内的 CIITLinkComp 外层 Item（排除子电路图与子电路 Node）。"""
+        _, _, circuit_id = self._main_scope()
         for it in self.by_class.get("CIITLinkComp", ()):
-            w = it[0]
-            net = self.node_names.get(w.get("Node"))
-            if net is None or w.get("Node") in self.subcircuit_nodes:
+            if not self.in_main_diagram(it):
                 continue
-            pts = [(float(p.get("X")), float(p.get("Y"))) for p in w.find("Points")]
-            out.setdefault(net, []).append(pts)
+            node_id = it[0].get("Node")
+            if node_id in self.subcircuit_nodes:
+                continue
+            node = self.nodes.get(node_id)
+            scope = node[0].get("Circuit") if node is not None else None
+            if scope and circuit_id and scope != circuit_id:
+                continue
+            yield it
+
+    def symbol_pin_positions(self):
+        """{符号连接器 ID: 主图引脚坐标}，用作不依赖 CODPin CenterX 的引脚参考位置。"""
+        out = {}
+        for sym in self.symbols.values():
+            if not self.in_main_diagram(sym):
+                continue
+            try:
+                info = symbol.pin_info(sym)
+                tx, ty = xmlio.transform(sym[0], 0, 0)
+            except (TypeError, ValueError, KeyError, IndexError):
+                continue
+            for pin in info.values():
+                if pin.get("connector"):
+                    # pin_info 已应用旋转，不能再旋转一次。
+                    pos = geometry.finite_point((tx + pin["x"], ty + pin["y"]))
+                    if pos is not None:
+                        out[pin["connector"]] = pos
+        return out
+
+    def wire_paths(self):
+        """主图探针可用的 {小写网络名: [折线点列, ...]}（已含导线 Transformer，不含子电路）。"""
+        out = {}
+        for it in self.main_wire_items():
+            net = self.node_names.get(it[0].get("Node"))
+            pts = transformed_points(it[0])
+            if net is not None and pts is not None:
+                out.setdefault(net, []).append(pts)
         return out
 
     def wired_pin_points(self, *, include_instruments):
-        """接着导线的元件引脚坐标集合。仪器端子算不算必须显式选择：探针放上去会被 Multisim 丢掉，
-        但排查连线时仪器引脚同样是导线端点。结点（CODPinComp 互连）自然排除在外。"""
+        """接着导线的元件引脚锚点集合：优先取与引脚位置相互印证的导线端点（含导线变换），
+        避免陈旧 CODPin CenterX/Y 把探针带到错误位置。无对应导线端点时回退 CenterX/Y；
+        结点（CODPinComp 互连）排除在外。"""
         instruments = {it.get("CiID") for it in self.by_class.get("CiComponent", ())
                        if (identity(it[0]) or ("", "", ""))[2] == "instrument"}
         component_conns = set()
         for it in self.by_class.get("CIITSymbolComp", ()):
+            if not self.in_main_diagram(it):
+                continue
             if not include_instruments and it[0].get("CiComponent") in instruments:
                 continue
             for c in it.iter("Item"):
                 if c.get("Class") == "CIITPinConnectorComp" and len(c) and c.get("ID"):
                     component_conns.add(c.get("ID"))
+        ends_by_pin = defaultdict(set)
+        for it in self.main_wire_items():
+            pts = transformed_points(it[0])
+            if not pts:
+                continue
+            if it[0].get("Connect1"):
+                ends_by_pin[it[0].get("Connect1")].add(pts[0])
+            if it[0].get("Connect2"):
+                ends_by_pin[it[0].get("Connect2")].add(pts[-1])
+        symbol_pins = self.symbol_pin_positions()
         pins = set()
         for it in self.by_class.get("CODPinComp", ()):
+            if not self.in_main_diagram(it):
+                continue
             link = it[0].find("ConnectList/Item")
-            if link is not None and link.get("Class") == "CIITPinConnectorComp" and link.get("ID") in component_conns:
-                pins.add((float(it[0].get("CenterX")), float(it[0].get("CenterY"))))
+            if link is None or link.get("Class") != "CIITPinConnectorComp" or link.get("ID") not in component_conns:
+                continue
+            raw = geometry.finite_point((it[0].get("CenterX"), it[0].get("CenterY")))
+            cands = sorted(ends_by_pin.get(it.get("ID"), ()))
+            if not cands:
+                if raw is not None:
+                    pins.add(raw)
+                continue
+            sym_pos = symbol_pins.get(link.get("ID"))
+            refs = [r for r in (raw, sym_pos) if r is not None]
+            chosen = [q for q in cands if any(geometry.point_near(q, r, 2.0) for r in refs)]
+            if sym_pos is not None and len(chosen) > 1:
+                by_sym = [q for q in chosen if geometry.point_near(q, sym_pos, 2.0)]
+                if by_sym:
+                    chosen = by_sym
+            if chosen and all(geometry.point_near(q, chosen[0], geometry.TOLERANCE) for q in chosen):
+                pins.add(chosen[0])
         return pins
+
+
+def transformed_points(w):
+    """CIITLinkComp 子元素的 Points 经自身 2×3 变换后的图纸坐标；缺失、为空或非有限时返回 None。"""
+    points = w.find("Points")
+    if points is None or not len(points):
+        return None
+    try:
+        pts = [xmlio.transform(w, float(p.get("X")), float(p.get("Y"))) for p in points]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return pts if all(math.isfinite(x) and math.isfinite(y) for x, y in pts) else None

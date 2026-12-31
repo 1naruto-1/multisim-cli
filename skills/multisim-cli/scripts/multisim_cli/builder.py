@@ -55,11 +55,26 @@ def _set_cstring(comp, index: int, text: str):
         items[index].find("CiaCString").set("String", text)
 
 
+def _set_pot(comp, sym, percent):
+    # Multisim 还在交互参数块和符号标题各存一份滑片位置，不能只改 SPICE 参数。
+    states = [x for x in comp.iter("Item") if re.fullmatch(r"&ASC\d+(?:\.\d+)?;\d+(?:\.\d+)?;", x.get("Value", ""))]
+    labels = [x for x in sym.iter("CIITVariableSymText") if x.get("Output", "").rstrip().endswith("%")]
+    if len(states) != 1 or not labels:
+        raise ValueError("电位器模板缺少唯一的滑片状态或百分比标签，请从 PowerSupply.ms14 重新采集")
+    states[0].set("Value", f"{states[0].get('Value').split(';')[0]};{percent:.6f};")
+    for label in labels:
+        label.set("Output", xmlio.asc(f"{percent:g} %"))
+        for dest, src in (("M00", "M00"), ("M01", "M10"), ("M10", "M01"), ("M11", "M11")):
+            label.set("Transformer-" + dest, sym.get("Transformer-" + src))
+
+
 def apply_value(inst: nl.Instance, comp, kind: str) -> str | None:
     """把网表里的数值写进元件参数，返回符号上显示的数值标签（已编码）。"""
+    if inst.percent is not None:
+        kind = "R"
     if inst.value is not None and kind in ("R", "C", "L"):
         v = units.parse_value(inst.value)
-        _set_param(comp, 1, v)
+        _set_param(comp, 5 if inst.percent is not None else 1, v)
         unit = {"R": "Ω", "C": "F", "L": "H"}[kind]
         label = uni(units.eng(v) + unit)
         _set_cstring(comp, 41, xmlio.asc(units.eng(v, "u")))
@@ -224,6 +239,8 @@ class Builder:
         base = symbol.base_angle(sym_item, ports, pin_order)
         symbol.rotate(sym_item, (angle + base) % 360,
                       relabel=len(pin_order) == 2 and base in (0, 180) and symbol.horizontal(sym_item))
+        if inst is not None and inst.percent is not None:
+            _set_pot(comp, sym, inst.percent)
         pins = symbol.pin_info(sym_item)
         if pins:
             xs = [p["x"] for p in pins.values()]
@@ -383,7 +400,7 @@ class Builder:
                 count = sum((e["a"] == ("j", k)) + (e["b"] == ("j", k)) for e in edges)
                 members[k] = self._junction(jx, jy, count)
 
-            def endpoint(end):
+            def endpoint(end, conns=conns, members=members):
                 kind, idx = end
                 return conns[idx]["extpin"] if kind == "pin" else members[idx].pop()
 
@@ -534,6 +551,8 @@ def build(spec: dict, lib: Library | None = None) -> dict:
         if refdes[0] in "Xx" and info["kind"] != "instrument" and len(refdes) > 1 and refdes[1].isalpha():
             refdes = refdes[1:]                      # XU1 → U1（Multisim 的位号习惯）
         pins = info["pins"]
+        if inst.percent is not None and pins != ["1", "2", "3"]:
+            raise ValueError(f"{refdes}: 电位器需要 1,2,3 三个引脚，2 为滑片")
         if inst.named:
             bad = [p for p in inst.named if p not in pins and p not in info["hidden_pins"]]
             if bad:
