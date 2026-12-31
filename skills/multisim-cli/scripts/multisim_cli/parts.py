@@ -59,9 +59,22 @@ def safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.+\-]", "_", name)
 
 
+def _retry_access(operation, *, deadline=None):
+    # 另一个进程关闭索引或删除锁期间，文件系统可能短暂返回 EACCES。
+    # 只重试未成功的单个文件操作，不能重放整个写库事务或把拒绝访问当作空索引。
+    for attempt in range(5):
+        try:
+            return operation()
+        except PermissionError:
+            delay = 0.05 if deadline is None else min(0.05, deadline - time.monotonic())
+            if attempt == 4 or delay <= 0:
+                raise
+            time.sleep(delay)
+
+
 def _read_index(path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_retry_access(lambda: path.read_text(encoding="utf-8")))
     except FileNotFoundError:
         return {}
     except json.JSONDecodeError as e:
@@ -77,12 +90,12 @@ def _cross_process_lock(path: Path, timeout: float):
     deadline = time.monotonic() + timeout
     while True:
         try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            fd = _retry_access(lambda: os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644), deadline=deadline)
             break
         except FileExistsError:
             if time.monotonic() >= deadline:
-                raise TimeoutError(f"等待元件库锁超时（{timeout:g}s）：{path}；若确认无其他进程在写库，可删除该锁文件")
-            time.sleep(0.05)
+                raise TimeoutError(f"等待元件库锁超时（{timeout:g}s）：{path}；若确认无其他进程在写库，可删除该锁文件") from None
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
     try:
         try:
             os.write(fd, f"{os.getpid()}\n".encode("ascii"))
@@ -91,7 +104,7 @@ def _cross_process_lock(path: Path, timeout: float):
         yield
     finally:
         os.close(fd)
-        path.unlink(missing_ok=True)
+        _retry_access(lambda: path.unlink(missing_ok=True))
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -99,7 +112,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
-        os.replace(tmp, path)
+        _retry_access(lambda: os.replace(tmp, path))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

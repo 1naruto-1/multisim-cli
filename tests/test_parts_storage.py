@@ -225,6 +225,81 @@ def test_atomic_write_failure_releases_lock_and_cleans_temp(tmp_path, monkeypatc
     assert lib.index_path.is_file()
 
 
+def test_lock_retries_transient_access_denial_without_breaking_exclusivity(tmp_path, monkeypatch):
+    path = tmp_path / parts.INDEX_LOCK_NAME
+    real_open = os.open
+    attempts = []
+
+    def denied_while_deleting(file, flags, *args, **kwargs):
+        if file == path:
+            attempts.append(flags)
+            if len(attempts) <= 2:
+                raise PermissionError(13, "lock deletion pending", str(file))
+        return real_open(file, flags, *args, **kwargs)
+
+    monkeypatch.setattr(parts.os, "open", denied_while_deleting)
+    with parts._cross_process_lock(path, 2):
+        assert path.read_text().strip() == str(os.getpid())
+    assert len(attempts) == 3 and all(f & os.O_EXCL for f in attempts)
+    assert not path.exists()
+
+
+def test_permanent_lock_denial_keeps_original_error_and_file(tmp_path, monkeypatch):
+    path = tmp_path / parts.INDEX_LOCK_NAME
+    path.write_text("other writer")
+    error = PermissionError(13, "read-only", str(path))
+
+    def deny(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(parts.os, "open", deny)
+    with pytest.raises(PermissionError) as caught:
+        with parts._cross_process_lock(path, 0.05):
+            pytest.fail("must not enter without creating the lock")
+    assert caught.value is error
+    assert path.read_text() == "other writer"
+
+
+def test_opening_library_during_index_replacement(tmp_path, monkeypatch):
+    lib = parts.Library(tmp_path)
+    lib.add(make_part("Before"))
+    lib.save_index()
+    read_text = Path.read_text
+    blocked = []
+
+    def sharing_violation(path, *args, **kwargs):
+        if path == lib.index_path and not blocked:
+            blocked.append(path)
+            raise PermissionError(13, "index is being replaced", str(path))
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", sharing_violation)
+    snapshot = parts.Library(tmp_path)
+    assert blocked and snapshot.resolve("Before") == "Before"
+
+
+def test_atomic_replace_retries_while_reader_closes_file(tmp_path, monkeypatch):
+    lib = parts.Library(tmp_path)
+    lib.add(make_part("Before"))
+    lib.save_index()
+    lib.add(make_part("After"))
+    replace = os.replace
+    attempts = []
+
+    def sharing_violation(src, dst):
+        attempts.append(Path(src))
+        if len(attempts) == 1:
+            assert set(parts.Library(tmp_path).index) == {"Before"}
+            raise PermissionError(13, "active reader", str(dst))
+        return replace(src, dst)
+
+    monkeypatch.setattr(parts.os, "replace", sharing_violation)
+    lib.save_index()
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert set(parts.Library(tmp_path).index) == {"Before", "After"}
+    assert not (tmp_path / parts.INDEX_LOCK_NAME).exists() and not list(tmp_path.glob("*.tmp"))
+
+
 def test_bounded_lock_timeout(tmp_path, monkeypatch):
     path = tmp_path / "parts"
     path.mkdir()
