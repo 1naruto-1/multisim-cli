@@ -13,8 +13,8 @@
 
 | 字段 | 说明 |
 |---|---|
-| netlist | 网表，写法见下 |
-| output | 输出 .ms14；文件名只能英文、数字、下划线、短横线 |
+| netlist | 必填，非空网表字符串，写法见下 |
+| output | 必填，非空 .ms14 输出路径；文件名只能英文、数字、下划线、短横线 |
 | layout | `{"位号": [x, y] 或 [x, y, 角度], "GND": [[x, y], ...]}` |
 | instruments | 仪器面板预设，见下 |
 | sim_time | 交互式仿真结束时间；有示波器时默认 20 屏 |
@@ -22,6 +22,8 @@
 | colors | 导线颜色 `{"vout": "blue"}`（red/blue/green/magenta/orange/black）；示波器 B 通道默认蓝色，波形颜色跟随导线 |
 | sheet | 图纸尺寸 `[宽, 高]`（英寸）；默认按电路范围收紧，F7 缩放时电路能占满窗口 |
 | models | `{"型号": ".model ..."}` 覆盖库元件自带的模型卡片；也可以直接在网表里写 `.model`/`.subckt`（spec 的 models 优先） |
+
+顶层必须是 JSON 对象；`layout`、`instruments`、`colors`、`models` 不使用时可省略，提供时必须是对象，不要填 `null`。
 
 ## 网表
 

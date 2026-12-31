@@ -67,6 +67,36 @@ def test_usage_error_is_json(tmp_path):
     assert r.returncode == 1 and "至少选一种分析" in json.loads(r.stdout)["error"]
 
 
+def test_parser_and_malformed_files_always_return_json(tmp_path):
+    spec = tmp_path / "bad.json"
+    spec.write_text('{"output":null, "netlist":"R1 a b 1k"}', encoding="utf-8")
+    doc = tmp_path / "bad.xml"
+    doc.write_text("<bad>", encoding="utf-8")
+    for args, status, code, hint in [
+        (["build"], 2, "USAGE", "spec"),
+        (["sim", "x.ms14", "--timeout", "x"], 2, "USAGE", "--timeout"),
+        (["sim", "x.ms14", "--op", "--timeout", "nan"], 2, "USAGE", "--timeout"),
+        (["sim", "x.ms14", "--ac", "100,10"], 1, "INVALID_INPUT", "--ac"),
+        (["sim", "x.ms14", "--ac", "1,100,1.5"], 1, "INVALID_INPUT", "--ac"),
+        (["sim", "x.ms14", "--ac", "1,100", "--in", "vin"], 1, "INVALID_INPUT", "--out"),
+        (["sim", "x.ms14", "--ac", "1,100", "--out", "vout", "--in", ""], 1, "INVALID_INPUT", "--in"),
+        (["sim", "x.ms14", "--ac", "1,100", "--out", "vout", "--at", "150"], 1, "INVALID_INPUT", "--at"),
+        (["sim", "x.ms14", "--tran", "-1"], 1, "INVALID_INPUT", "--tran"),
+        (["build", str(spec)], 1, "INVALID_SPEC", "output"),
+        (["check", str(doc)], 1, "INVALID_XML", "ParseError"),
+    ]:
+        r = _run(*args, home=tmp_path)
+        assert r.returncode == status and not r.stderr
+        msg = json.loads(r.stdout)
+        assert msg["ok"] is False and msg["code"] == code and hint in msg["error"]
+
+
+def test_debug_keeps_stdout_parseable(tmp_path):
+    r = _run("--debug", "check", "nothing.ms14", home=tmp_path)
+    assert r.returncode == 1 and "Traceback" in r.stderr
+    assert json.loads(r.stdout)["code"] == "IO_ERROR"
+
+
 def test_com_executor_self_contained():
     """com.py 在 32 位解释器里按文件路径运行，不能相对导入包内其他模块。"""
     tree = ast.parse((SKILL / "scripts" / "multisim_cli" / "com.py").read_text(encoding="utf-8"))

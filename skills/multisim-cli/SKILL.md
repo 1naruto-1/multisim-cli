@@ -5,21 +5,21 @@ description: 控制本机 NI Multisim 14 的命令行工具：按网表和坐标
 
 # Multisim-CLI
 
-在本机控制 Multisim 14 的命令行工具。代码随本 skill 一起分发；在任何目录下用本 skill 目录里的入口脚本调用，结果都是 JSON：
+在本机控制 Multisim 14 的命令行工具。代码随本 skill 一起分发；在任何目录下用本 skill 目录里的入口脚本调用：
 
 ```
 python <本 skill 目录>/scripts/msim.py <命令> ...
 ```
 
-下文的 `msim` 都指这条命令（用户 pip 安装过时也可以直接写 `multisim-cli <命令>`）。
+下文的 `msim` 都指这条命令。除 `--help` / `--version` 外，从 stdout 读取 JSON。参数解析失败退出 2，执行异常退出 1，均含 `ok: false`、`code` 和 `error`；`msim --debug <命令>` 另将异常栈写到 stderr。自检或环境不通过也会退出 2，此时看原报告中的 `problems` 或 `checks`。
 
-**第一次用、或任何命令报环境错误时，先跑 `msim doctor`**：逐项检查 Multisim、32 位 Python、截图依赖、元件库，缺什么看各项的 `fix`。绝大多数问题征得用户同意后跑 `msim setup`（截图依赖加 `--capture`）就能修好——除 `--capture` 会把截图包装进当前 Python 外，它只往数据目录里装东西，不动系统 Python；装完再跑一次 `doctor` 确认。细节和路径配置见 `references/setup.md`。
+**第一次用、或任何命令报环境错误时，先跑 `msim doctor`**：逐项检查 Multisim、32 位 Python、截图依赖、元件库，缺什么看各项的 `fix`。绝大多数问题征得用户同意后跑 `msim setup`（截图依赖加 `--capture`）就能修好。`setup` 可能经 winget 安装 uv，再由 uv 安装 32 位 Python；`--capture` 还会修改当前 Python 环境。装完再跑一次 `doctor` 确认。细节和路径配置见 `references/setup.md`。
 
 ## 硬性原则
 
 - **截图只能来自真实的 Multisim 窗口**（`capture` 命令或用户自己截的）。截不到就说明原因、请用户手动截，绝不用画图代码伪造仪器面板或电路图。
 - **数值来自真实仿真**：`sim` 用的是 Multisim 自己的网表和元件模型，结果可以直接引用；不要用估算冒充仿真值。
-- `capture` 运行期间 Multisim 会弹到前台，**事先提醒用户约一分钟内不要动鼠标键盘**。它只会关闭自己启动的 Multisim，用户已经打开的同名电路会被复用、不会被关掉。
+- `capture` 运行期间 Multisim 会弹到前台，**事先提醒用户约一分钟内不要动鼠标键盘**。它只会关闭自己启动的 Multisim，用户已经打开的同名电路会被复用、不会被关掉。覆盖率不足时只在工作副本调整仿真时间再试一次，不改输入文件；若返回 `working_copy`，窗口里打开的是该副本。
 - 生成的 `.ms14` 文件名只能用英文、数字、下划线、短横线（仪器预设和探针靠文件名匹配）；所在目录可以有中文。
 - 网表参数必须完整：多余参数、冲突的 `SIN`/`PULSE`、残缺的仪器 `名称=值` 会直接报错，不会靠猜继续生成。
 
@@ -36,10 +36,10 @@ python <本 skill 目录>/scripts/msim.py <命令> ...
 | `preview x.ms14 x.png` | 用 Multisim 导出电路图（几秒） |
 | `check x.ms14` | 自检：导线是否与网络一致、元件重叠、导线穿过元件、交叉数 |
 | `inspect x.ms14` | 读出元件（含位置 pos）、网络、仪器面板设置（可读用户自己画的电路） |
-| `sim x.ms14 [--nets a,b] --op / --ac 10,100k[,点数] --out b --in a --at 1k / --tran 10m[,采样率] [--csv 目录] [--timeout 秒]` | Multisim 仿真取数；--nets 缺省测全部网络 |
+| `sim x.ms14 [--nets a,b] --op / --ac 10,100k[,点数] --out b --in a --at 1k / --tran 10m[,采样率] [--csv 目录] [--timeout 秒]` | Multisim 仿真取数；未指定测量网络时探测主图上有导线的非地网络 |
 | `spice x.cir --cmd "tran 1u 10m" [--timeout 秒]` | 任意 SPICE 文本交给 Multisim 命令行引擎 |
-| `capture x.ms14 输出目录` | 真实截图：`<stem>_circuit.png`、`<stem>_XSC1.png` 等面板、`<stem>_screen.png` 整屏 |
-| `set-sim-time x.ms14 20ms` | 改交互式仿真结束时间 |
+| `capture x.ms14 输出目录 [--keep-open]` | 真实截图：`<stem>_circuit.png`、`<stem>_XSC1.png` 等面板、`<stem>_screen.png` 整屏 |
+| `set-sim-time x.ms14 20ms` | **原地修改**交互式仿真结束时间 |
 | `decode / encode` | .ms14 ↔ XML（调试用） |
 
 ## 工作流程
@@ -47,7 +47,7 @@ python <本 skill 目录>/scripts/msim.py <命令> ...
 1. **确认元件**：网表里用到的型号先 `parts list`/`parts show` 查；没有就 `parts fetch`。查引脚顺序和 `pin_xy`，决定写法和摆放方向。
 2. **写 spec.json**（写法见 `references/spec.md`）：网表 + 每个元件的坐标/角度 + 接地符号位置 + 仪器预设 + sim_time。
 3. **生成并看图**：`build spec.json --preview x.png`，打开预览图看布局。`problems` 非空说明连线错了，必须修；`warnings` 里的重叠、穿过元件、交叉多，改坐标重新生成，一般一两轮就够。
-4. **取数**：`sim` 得到工作点、增益/相位/-3 dB 频率/谐振峰、瞬态峰值周期等。数值写进报告前和理论值对一下。
+4. **取数**：`sim --ac` 用 `--out` 指定输出，算传递函数须同时给 `--in`（`ac.kind=transfer`，`gain` 为比值）；省略 `--in` 测得的是电压（`voltage`，`gain` 单位 V，dB 相对 1 V）。缺指定探针、分母为零或 `--at` 超出扫频范围时修正参数或电路后重跑。引用前核对 `warnings`、单位和理论值，不补造缺失指标。
 5. **截图**：提醒用户别动鼠标键盘，再 `capture`。逐张看图：波形是否铺满一屏（`scope_coverage` 接近 1）、档位是否合适（波形占屏幕高度 1/3 以上、不削顶）。不满意就改 instruments 或 sim_time 重新 build、重新截。
 6. **交付**：说明哪些图是 Multisim 截图、哪些数值来自 `sim`；`warnings` 没处理的要告诉用户。
 

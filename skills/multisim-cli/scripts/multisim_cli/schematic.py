@@ -7,6 +7,7 @@ builder 生成期自己维护增量，不长期持有本视图。符号分普通
 """
 import re
 import xml.etree.ElementTree as ET
+from collections import defaultdict
 from typing import NamedTuple
 
 from . import instruments, xmlio
@@ -145,6 +146,7 @@ class Schematic:
         self.comps = self._of_class("CiComponent")
         self.ports = self._of_class("CiPort")
         self.nodes = self._of_class("CiNode")
+        self.node_names, self.subcircuit_nodes = self._index_nodes()
         self.symbols = self._of_class("CIITSymbolComp")
         self.wires = self._of_class("CIITLinkComp")
         self.animation_symbols = self._of_class("CIITAnimationSymbolComp")
@@ -164,6 +166,98 @@ class Schematic:
         self.instrument_nodes = list(root.iter("CSourceSymbolCollectNode"))
         self.refdes_infos = list(root.iter("CIRToInfoMapItem"))
 
+    def _index_nodes(self):
+        # 导线的 Node 只引用 CiID。子电路可以复用主图的局部网名，不能并成同一张网。
+        circuits = self.by_class.get("CiCircuit", ())
+        main = circuits[0].get("CiID") if circuits else None
+        names, nested = {}, set()
+        explicit = None
+        labels = self._connector_names()
+        for item in self.by_class.get("CiNode", ()):
+            key, scope = item.get("CiID"), item[0].get("Circuit")
+            if not key:
+                continue
+            name = xmlio.unasc(item[0].get("LocalName")).lower()
+            if key in labels and name != "0":
+                name = labels[key]
+            if name == "empty_name":
+                # 旧版示例把多个未命名节点都保存为 EMPTY_NAME，真实网名在导线上。
+                if explicit is None:
+                    explicit = self._wire_names()
+                name = explicit.get(key, f"node_{key}")
+            if main and scope and scope != main:
+                nested.add(key)
+                name = f"{scope}:{name}"
+            names[key] = name
+        return names, nested
+
+    def bus_entries(self):
+        for item in self.by_class.get("CIITBusEntry", ()):
+            pin = item[0].find("./Objects/Item[@Class='CIITPinConnectorComp']")
+            line = item[0].find("./ElectricalObject/ModifierInfo/Element/Item")
+            if pin is not None and line is not None and line.get("Value"):
+                yield pin, xmlio.unasc(line.get("Value")).lower()
+
+    def _bus_names(self):
+        # 一根总线可以载有多条信号。只采用唯一的线号→网名映射，不把整条总线短接。
+        mapping = defaultdict(set)
+        for bus in self.by_class.get("CIITBusCompV8", ()):
+            for elem in bus[0].findall("./MapBusLine2NetName/Element"):
+                name = elem.find("Item")
+                if elem.get("Key") and name is not None and name.get("Value"):
+                    mapping[xmlio.unasc(elem.get("Key")).lower()].add(xmlio.unasc(name.get("Value")).lower())
+        return {link.get("ID"): next(iter(mapping[line]))
+                for pin, line in self.bus_entries() if len(mapping[line]) == 1
+                for link in pin.findall("./CIITPinConnectorComp/ConnectList/Item") if link.get("ID")}
+
+    def _connector_names(self):
+        # 导入的设计可能沿用旧 CiNode.LocalName。连接器的显式标签更可靠；
+        # 同一组导线共享 NodeText，同组内虚拟网名优先于层次端口的别名。
+        labels = {}
+        for cls, modifier in (("CVirtualConnector", "VIRTUAL"), ("CIITHierConnector", "HIERARCHY")):
+            for connector in self.by_class.get(cls, ()):
+                for pin in connector[0].iter("CIITPinSymbolComp"):
+                    path = f"./ElectricalObject/ModifierInfo/Element[@NetModifier='&ASCNI_EWB_NET_{modifier}']/Item"
+                    item = pin.find(path)
+                    if item is not None and item.get("Value") and pin.get("PortID"):
+                        labels[pin.get("PortID")] = (modifier, xmlio.unasc(item.get("Value")).lower())
+        bus_names = self._bus_names()
+        if not labels and not bus_names:
+            return {}
+        by_node = defaultdict(set)
+        for node in self.by_class.get("CiNode", ()):
+            for port in node[0].findall("Ports/Item"):
+                if port.get("CiID") in labels:
+                    by_node[node.get("CiID")].add(labels[port.get("CiID")])
+        by_text = defaultdict(set)
+        for wire in self.by_class.get("CIITLinkComp", ()):
+            text, node = wire[0].get("NodeText"), wire[0].get("Node")
+            if text and text != "0" and node:
+                by_text[text].add(node)
+            for end in ("Connect1", "Connect2"):
+                if node and wire[0].get(end) in bus_names:
+                    by_node[node].add(("BUS", bus_names[wire[0].get(end)]))
+        for nodes in by_text.values():
+            names = {v for node in nodes for v in by_node.get(node, ())}
+            if names:
+                for node in nodes:
+                    by_node[node].update(names)
+        result = {}
+        for node, names in by_node.items():
+            preferred = {v for kind, v in names if kind == "VIRTUAL"} or {v for _, v in names}
+            if len(preferred) == 1:
+                result[node] = preferred.pop()
+        return result
+
+    def _wire_names(self):
+        names = {}
+        for item in self.by_class.get("CIITLinkComp", ()):
+            wire = item[0]
+            label = wire.find("./ElectricalObject/ModifierInfo/Element[@NetModifier='&ASCNI_EWB_NET_NAME']/Item")
+            if label is not None and label.get("Value"):
+                names[wire.get("Node")] = xmlio.unasc(label.get("Value")).lower()
+        return names
+
     def _of_class(self, cls):
         return {key: item for key, item in self.items.items() if item.get("Class") == cls}
 
@@ -180,23 +274,29 @@ class Schematic:
 
     def pin_connector_ports(self):
         """{引脚连接器 ID: 端口 ID}：只普通符号、只规范直接路径；连接器 ID 可空，仪器也算。"""
+        return self._connector_ports(self.symbols.values())
+
+    @staticmethod
+    def _visible_pins(symbols):
+        for sym in symbols:
+            yield from sym[0].findall("./Objects/Item[@Class='CIITPinSymbolComp']/CIITPinSymbolComp")
+
+    @classmethod
+    def _connector_ports(cls, symbols):
         connector_port = {}
-        for sym in self.symbols.values():
-            for pin_item in sym[0].findall("./Objects/Item[@Class='CIITPinSymbolComp']"):
-                conn = pin_item.find("./CIITPinSymbolComp/Objects/Item[@Class='CIITPinConnectorComp']")
-                if conn is not None:
-                    connector_port[conn.get("ID")] = pin_item[0].get("PortID")
+        for pin in cls._visible_pins(symbols):
+            conn = pin.find("./Objects/Item[@Class='CIITPinConnectorComp']")
+            if conn is not None:
+                connector_port[conn.get("ID")] = pin.get("PortID")
         return connector_port
 
     def wire_paths(self):
-        """{网络名（小写）: [折线点列, ...]}：CiNode 只按 CiID 查（不回退 ID）；未知网络的导线整条跳过。"""
-        names = {it.get("CiID"): xmlio.unasc(it[0].get("LocalName")).lower()
-                 for it in self.by_class.get("CiNode", ()) if it.get("CiID")}
+        """主图探针可用的 {小写网络名: [折线点列, ...]}，不混入未识别网络和子电路坐标。"""
         out = {}
         for it in self.by_class.get("CIITLinkComp", ()):
             w = it[0]
-            net = names.get(w.get("Node"))
-            if net is None:
+            net = self.node_names.get(w.get("Node"))
+            if net is None or w.get("Node") in self.subcircuit_nodes:
                 continue
             pts = [(float(p.get("X")), float(p.get("Y"))) for p in w.find("Points")]
             out.setdefault(net, []).append(pts)

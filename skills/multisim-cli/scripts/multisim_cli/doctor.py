@@ -119,9 +119,7 @@ def _find_uv():
 def setup(capture=False) -> dict:
     """本机环境搭建：32 位 Python + pywin32、（--capture）截图依赖、元件库。
 
-    只往数据目录 HOME 和（加 --capture 时）当前解释器里装东西。
-
-    全部写进数据目录 HOME 和该目录下的 .venv32，不动系统 Python。
+    缺少 uv 时通过 winget 安装；32 位 Python 由 uv 管理，默认虚拟环境在 HOME 下。
     """
     steps, hints = [], []
     if os.name != "nt":

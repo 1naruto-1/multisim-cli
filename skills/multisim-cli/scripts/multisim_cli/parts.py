@@ -4,8 +4,14 @@
 原理图符号，以及（虚拟仪器的）面板状态和（多单元器件的）RefDes 记录。
 生成电路时整组复制、换新 ID，所以任何在某个 .ms14 里出现过的元件都能用。
 """
+import contextlib
+import copy
+import hashlib
 import json
+import os
 import re
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -14,6 +20,10 @@ from .config import CONFIG, library_dir
 from .schematic import Schematic, _strings, identity
 
 STRUCT = "_struct"
+INDEX_LOCK_NAME = ".index.lock"
+_LOCK_TIMEOUT = 15.0
+# Windows 设备名带 .xml 扩展名也不能作为普通文件创建
+_RESERVED_STEMS = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 REQUIRED_STRUCTS = (
     "shell.xml", "node_v0.xml", "node_named.xml", "nodetext.xml", "wire_named.xml", "extpin.xml",
     "junction_member.xml", "junction_owner.xml", "probe_element.xml", "probe_symbol.xml", "probe_instrument.xml",
@@ -47,6 +57,57 @@ def _s(value):
 
 def safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.+\-]", "_", name)
+
+
+def _read_index(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as e:
+        raise ValueError(f"元件库索引损坏：{path}，删掉后重跑 `parts init`") from e
+    if not isinstance(data, dict):
+        raise ValueError(f"元件库索引损坏：{path} 顶层必须是对象，删掉后重跑 `parts init`")
+    return data
+
+
+@contextlib.contextmanager
+def _cross_process_lock(path: Path, timeout: float):
+    # O_EXCL 在 POSIX 与 Windows 上都是原子创建；超时时保留锁文件以便排查持锁进程
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"等待元件库锁超时（{timeout:g}s）：{path}；若确认无其他进程在写库，可删除该锁文件")
+            time.sleep(0.05)
+    try:
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        except OSError:
+            pass
+        yield
+    finally:
+        os.close(fd)
+        path.unlink(missing_ok=True)
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _is_simple_name(name: str) -> bool:
+    return (bool(name) and safe_name(name) == name and len(name) <= 120
+            and name.partition(".")[0].lower() not in _RESERVED_STEMS and name not in (".", ".."))
 
 
 _INLINE_MODEL_CARD = re.compile(r"(?<=\S)[ \t]+(\.(?:model|subckt)\b)", re.IGNORECASE)
@@ -161,22 +222,54 @@ class Library:
     def __init__(self, path: Path | None = None):
         self.path = Path(path or library_dir())
         self.index_path = self.path / "index.json"
-        try:
-            self.index = json.loads(self.index_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            self.index = {}
-        except json.JSONDecodeError as e:
-            raise ValueError(f"元件库索引损坏：{self.index_path}，删掉后重跑 `parts init`") from e
-        if not isinstance(self.index, dict):
-            raise ValueError(f"元件库索引损坏：{self.index_path} 顶层必须是对象，删掉后重跑 `parts init`")
+        self.index = _read_index(self.index_path)
+        self._base = copy.deepcopy(self.index)
         self._lower = {k.lower(): k for k in self.index}
+        self._forced = set()
         self._struct_cache: dict[str, ET.Element] = {}
         self._part_cache: dict[str, ET.Element] = {}
 
     def save_index(self):
         self.path.mkdir(parents=True, exist_ok=True)
-        self.index_path.write_text(json.dumps(self.index, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
+        with _cross_process_lock(self.path / INDEX_LOCK_NAME, _LOCK_TIMEOUT):
+            # 只合并本地改动。同名并发采集保留先入库者，除非明确要求覆盖。
+            merged = _read_index(self.index_path)
+            keys = {k.lower(): k for k in merged}
+            for key in self._base.keys() - self.index.keys():
+                if merged.get(key) == self._base[key]:
+                    merged.pop(key, None)
+            for key, info in self.index.items():
+                if self._base.get(key) == info:
+                    continue
+                target = keys.get(key.lower(), key)
+                if target in merged and key not in self._base and key not in self._forced:
+                    continue
+                merged[target] = info
+            text = json.dumps(merged, ensure_ascii=False, indent=1, sort_keys=True)
+            _atomic_write(self.index_path, text.encode("utf-8"))
+        self.index = merged
+        self._base = copy.deepcopy(merged)
         self._lower = {k.lower(): k for k in self.index}
+        self._part_cache.clear()
+        self._forced.clear()
+
+    def _part_filename(self, name: str, taken: set[str]) -> str:
+        # 即使 force，也不能在索引提交前改动旧快照正在引用的内容。
+        def available(filename):
+            return filename.lower() not in taken and not (self.path / filename).exists()
+
+        if _is_simple_name(name) and available(f"{name}.xml"):
+            return f"{name}.xml"
+        stem = safe_name(name)[:80].rstrip(".") or "part"
+        if stem.partition(".")[0].lower() in _RESERVED_STEMS:
+            stem = "_" + stem
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:10]
+        candidate = f"{stem}_{digest}.xml"
+        n = 2
+        while not available(candidate):
+            candidate = f"{stem}_{digest}_{n}.xml"
+            n += 1
+        return candidate
 
     def resolve(self, name: str) -> str | None:
         return self._lower.get(name.lower())
@@ -207,18 +300,29 @@ class Library:
 
     def add(self, part: ET.Element, force: bool = False) -> bool:
         name = part.get("Name")
-        if self.resolve(name) and not force:
+        existing = self.resolve(name)
+        if existing and not force:
             return False
-        if self.resolve(name):
-            name = self.resolve(name)
         info = describe(part)
-        rel = f"{safe_name(name)}.xml"
+        data = xmlio.to_text(part).encode("utf-8")
         self.path.mkdir(parents=True, exist_ok=True)
-        xmlio.write(self.path / rel, xmlio.to_text(part))
-        self._part_cache.pop(name, None)
+        with _cross_process_lock(self.path / INDEX_LOCK_NAME, _LOCK_TIMEOUT):
+            disk = _read_index(self.index_path)
+            stored = next((k for k in disk if k.lower() == name.lower()), None)
+            if stored and not force:
+                self.index[stored] = disk[stored]
+                self._lower[stored.lower()] = stored
+                return False
+            key = existing or stored or name
+            taken = {entry["file"].lower() for source in (self.index, disk) for entry in source.values()}
+            rel = self._part_filename(key, taken)
+            _atomic_write(self.path / rel, data)
+        if force:
+            self._forced.add(key)
         info["file"] = rel
-        self.index[name] = info
-        self._lower[name.lower()] = name
+        self.index[key] = info
+        self._lower[key.lower()] = key
+        self._part_cache.pop(key, None)
         return True
 
     def search(self, query: str = ""):
@@ -297,10 +401,8 @@ def init_library(lib: Library) -> dict:
     samples = Path(CONFIG["samples_dir"])
     struct_dir = lib.path / STRUCT
     struct_dir.mkdir(parents=True, exist_ok=True)
-    blank = struct_dir / "blank.ms14"
-    try:
+    with tempfile.TemporaryDirectory(prefix="init-", dir=lib.path) as tmp:
+        blank = Path(tmp) / "blank.ms14"
         com.call({"op": "blank", "out": str(blank)})
         structural.extract(samples, struct_dir, blank)
-    finally:
-        blank.unlink(missing_ok=True)
     return harvest_path(samples, lib, label_root=samples)

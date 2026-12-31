@@ -17,18 +17,14 @@
 `skills/multisim-cli/` 是完整、自包含的 skill（不需要 pip 安装），任选一种：
 
 ```powershell
-# 1. skills CLI：自动放进各 agent 的 skills 目录（Claude Code、Codex、Cursor、Devin……）
+# 1. skills CLI：自动放进各 agent 的 skills 目录
 npx skills add 1naruto-1/multisim-cli
 
-# 2. Claude Code 插件市场
-/plugin marketplace add 1naruto-1/multisim-cli
-/plugin install multisim-cli@multisim-cli
-
-# 3. 手动：从 Releases 下载 multisim-cli-<版本>.zip，解压到 skills 目录
+# 2. 手动：从 Releases 下载 multisim-cli-<版本>.zip，解压到 skills 目录
 Expand-Archive multisim-cli-0.2.0.zip "$env:USERPROFILE\.agents\skills"
 ```
 
-装好后跑一次 `python <skill 目录>\scripts\msim.py setup --capture`（装 32 位 Python、截图依赖并建元件库），`doctor` 可随时复查。本机生成的数据都在 `%LOCALAPPDATA%\multisim-cli\`，升级 skill 不会丢。详见 [`references/setup.md`](skills/multisim-cli/references/setup.md)。
+装好后跑一次 `python <skill 目录>\scripts\msim.py setup --capture`（装 32 位 Python、截图依赖并建元件库），`doctor` 可随时复查。配置和元件库默认保存在 `%LOCALAPPDATA%\multisim-cli\`，升级 skill 不会丢。详见 [`references/setup.md`](skills/multisim-cli/references/setup.md)。
 
 ## 环境
 
@@ -56,6 +52,10 @@ python $msim build rc.json --preview rc.png                        # 生成 + �
 python $msim sim D:/work/rc.ms14 --ac 10,100k --out vout --in vin  # 截止频率、相位
 python $msim capture D:/work/rc.ms14 shots                         # 真实截图（期间勿动鼠标键盘）
 ```
+
+交流分析指定 `--in` 时返回传递函数，省略时返回输出电压幅值。缺少指定探针或查询频率超出实际扫频范围会报错，不会代入假定值。截图自动重试只调整工作副本，原文件不变。
+
+除帮助和版本外，命令向 stdout 输出 JSON。异常退出时可读 `code` 和 `error`；自检发现问题时看 `problems`。需要异常栈时使用 `python $msim --debug <命令> ...`。
 
 网表、布局和仪器预设的完整写法见 [`references/spec.md`](skills/multisim-cli/references/spec.md)，元件库机制见 [`references/parts.md`](skills/multisim-cli/references/parts.md)。
 

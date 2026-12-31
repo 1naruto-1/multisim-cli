@@ -32,6 +32,32 @@ def test_codec_roundtrip(name):
 
 
 @needs_samples
+@pytest.mark.parametrize("name", ["LowPassFilter.ms14", "Non-InvertingOpAmp.ms14", "PowerSupply.ms14"])
+def test_sample_networks_across_multiple_nodes(name):
+    report = check.check_file(SAMPLES / name)
+    assert report["ok"], report["problems"]
+    if name == "PowerSupply.ms14":
+        assert report["nets"]["7"] == ["C1.1", "D1.V+", "R2.1", "U1.IN"]
+    assert check.inspect(SAMPLES / name)["nets"] == report["nets"]
+
+
+@needs_samples
+def test_sample_missing_wires_cannot_pass_on_electrical_metadata_alone():
+    root = xmlio.load(SAMPLES / "LowPassFilter.ms14")
+    circuit = check.Circuit(root)
+    expected = circuit.electrical_nets()
+    assert len(expected["1"]) > 1
+    wires = {w for w in circuit.wires.values() if circuit.node_names.get(w[0].get("Node")) == "1"}
+    assert wires
+    for parent in root.iter():
+        for child in list(parent):
+            if child in wires:
+                parent.remove(child)
+    report = check.check_root(root, expected)
+    assert not report["ok"] and any("网络 1 " in p for p in report["problems"])
+
+
+@needs_samples
 def test_xml_roundtrip_all_samples():
     """解析再输出必须与 Multisim 写的 XML 逐字节相同（只去掉个别示例里非法的 NUL）。"""
     for f in sorted(SAMPLES.rglob("*.ms14")):

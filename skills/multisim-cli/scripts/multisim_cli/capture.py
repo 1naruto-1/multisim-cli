@@ -9,6 +9,7 @@
 """
 import contextlib
 import ctypes
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -29,6 +30,7 @@ except ImportError as exc:
 from . import instruments, xmlio
 from .config import CONFIG
 from .schematic import interactive_timing, set_sim_time
+from .workspace import Workspace
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)   # 截图坐标按物理像素
@@ -445,9 +447,21 @@ def capture(ms14, outdir, wait=1.5, timeout=90, keep_open=False) -> dict:
     # 能进这里第一轮一定是自己启动的进程：即使 keep_open 也把它关掉重来，keep_open 只保留最终成功的会话
     time.sleep(2)
     new_time = sim_time + (0.99 - worst) * sweep
-    set_sim_time(ms14, new_time)
-    with design_session(ms14) as session:
-        result, worst = run_once(session, out, wait, timeout)
-        result["warnings"] = first["warnings"] + result["warnings"]
-        result["sim_time_adjusted"] = new_time
-        return _finish(session, result, worst, keep_open)
+    with Workspace("capture") as work:
+        retry = work.path / ms14.name
+        shutil.copyfile(ms14, retry)
+        set_sim_time(retry, new_time)
+        with design_session(retry) as session:
+            # 转交给已有实例时，即使截图失败也不能删掉用户仍在使用的副本。
+            work.keep = session.handed_off
+            if not session.launched:
+                raise RuntimeError("重试时发现同名电路窗口，无法确认打开的是调整后的副本")
+            result, worst = run_once(session, out, wait, timeout)
+            result["ms14"] = str(ms14)
+            result["warnings"] = first["warnings"] + result["warnings"]
+            result["sim_time_adjusted"] = new_time
+            result = _finish(session, result, worst, keep_open)
+            if session.detached or work.keep:
+                work.keep = True
+                result["working_copy"] = str(retry)
+            return result

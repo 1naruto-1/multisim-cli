@@ -1,17 +1,52 @@
 """multisim-cli 命令行入口。所有命令把结果以 JSON 打印到标准输出。"""
 import argparse
 import json
+import math
 import sys
+import traceback
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
+class _UsageError(ValueError):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise _UsageError(f"{self.prog}: {message}")
+
+
 def _out(obj):
-    print(json.dumps(obj, ensure_ascii=False, indent=1, default=str))
+    print(json.dumps(obj, ensure_ascii=False, indent=1, default=str, allow_nan=False))
+
+
+def _error_code(exc, command):
+    if isinstance(exc, _UsageError):
+        return "USAGE"
+    if isinstance(exc, ET.ParseError):
+        return "INVALID_XML"
+    if isinstance(exc, OSError):
+        return "IO_ERROR"
+    if isinstance(exc, (ValueError, KeyError, IndexError, TypeError, OverflowError)):
+        return "INVALID_SPEC" if command == "build" else "INVALID_INPUT"
+    if isinstance(exc, RuntimeError):
+        return "RUNTIME_ERROR"
+    return "INTERNAL_ERROR"
+
+
+def _timeout(text):
+    seconds = float(text)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError("超时秒数必须是有限正数")
+    return seconds
 
 
 def _floats(text, counts=None):
     from . import units
-    vals = [units.parse_value(t) for t in text.split(",") if t.strip()]
+    vals = [units.parse_value(t) for t in text.split(",")]
+    if not all(math.isfinite(v) for v in vals):
+        raise ValueError(f"参数 {text!r} 必须是有限数值")
     if counts and len(vals) not in counts:
         raise ValueError(f"参数 {text!r} 的个数不对")
     return vals
@@ -77,7 +112,7 @@ def _pin_xy(part, pins):
 
 def cmd_build(a):
     from . import builder, check, com
-    spec = json.loads(Path(a.spec).read_text(encoding="utf-8"))
+    spec = json.loads(Path(a.spec).read_text(encoding="utf-8-sig"))
     r = builder.build(spec)
     report = check.check_root(r["root"], r.get("expected"))
     out = {"ms14": r["ms14"], "sim_time": r["sim_time"], "warnings": r["warnings"] + report["warnings"],
@@ -110,21 +145,33 @@ def cmd_inspect(a):
 
 def cmd_sim(a):
     from . import sim
-    nets = [n for n in (a.nets or "").split(",") if n]
+    nets = [n.strip() for n in (a.nets or "").split(",") if n.strip()]
     ac = None
-    if a.ac:
+    if a.ac is not None:
         v = _floats(a.ac, (2, 3))
+        if not 0 < v[0] < v[1] or (len(v) == 3 and (v[2] <= 0 or not v[2].is_integer())):
+            raise ValueError("--ac 需要 0 < 起始频率 < 终止频率，每十倍频点数必须是正整数")
         ac = (v[0], v[1], int(v[2]) if len(v) > 2 else 100)
     tran = None
-    if a.tran:
+    if a.tran is not None:
         v = _floats(a.tran, (1, 2))
+        if any(x <= 0 for x in v):
+            raise ValueError("--tran 的时长和采样率必须是正数")
         tran = (v[0], v[1] if len(v) > 1 else None)
+    for option, name in (("--out", a.out), ("--in", a.in_)):
+        if name is not None and not name.strip():
+            raise ValueError(f"{option} 网络名不能为空")
     if (a.out or a.in_ or a.at) and not ac:
         raise ValueError("--out/--in/--at 只在 --ac 时使用")
+    if (a.in_ or a.at) and not a.out:
+        raise ValueError("--in/--at 需要指定 --out 输出网络")
+    at = _floats(a.at) if a.at is not None else ()
+    if ac and any(not ac[0] <= f <= ac[1] for f in at):
+        raise ValueError("--at 查询频率必须在 --ac 指定的扫频范围内")
     if not (a.op or ac or tran):
         raise ValueError("至少选一种分析：--op / --ac / --tran")
     _out(sim.run(a.ms14, nets, op=a.op, ac=ac, tran=tran, ac_out=a.out, ac_in=a.in_,
-                 at=_floats(a.at) if a.at else (), csv_dir=a.csv, timeout=a.timeout))
+                 at=at, csv_dir=a.csv, timeout=a.timeout))
 
 
 def cmd_spice(a):
@@ -176,14 +223,15 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     from . import __version__
-    p = argparse.ArgumentParser(prog="multisim-cli", description="用文字控制 NI Multisim 14：生成电路、预览、仿真取数、真实截图")
+    p = _Parser(prog="multisim-cli", description="用文字控制 NI Multisim 14：生成电路、预览、仿真取数、真实截图")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    p.add_argument("--debug", action="store_true", help="命令失败时另外将异常栈写入 stderr")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("doctor", help="环境自检：Multisim、32 位 Python、截图依赖、元件库；缺什么给出修复命令")
     s.set_defaults(func=cmd_doctor)
 
-    s = sub.add_parser("setup", help="执行 doctor 报告的修复步骤：32 位 Python、pywin32、元件库（只写数据目录）")
+    s = sub.add_parser("setup", help="安装 uv（如缺）、32 位 Python、pywin32 并初始化元件库")
     s.add_argument("--capture", action="store_true", help="同时给当前 Python 安装截图依赖 pywin32/pillow/numpy/scipy")
     s.set_defaults(func=cmd_setup)
 
@@ -223,20 +271,20 @@ def main(argv=None):
     s.add_argument("--at", help="交流：要读数的频率，逗号分隔")
     s.add_argument("--tran", help="瞬态：时长[,采样率]，如 10m")
     s.add_argument("--csv", help="把数据点写成 CSV 的目录")
-    s.add_argument("--timeout", type=float, help="COM 子进程超时秒数（默认 300）")
+    s.add_argument("--timeout", type=_timeout, help="COM 子进程超时秒数（默认 300）")
     s.set_defaults(func=cmd_sim)
 
     s = sub.add_parser("spice", help="用 Multisim 的命令行引擎运行任意 SPICE 网表")
     s.add_argument("cir")
     s.add_argument("--cmd", action="append", required=True, help='分析命令，如 "tran 1u 10m"，可写多个')
-    s.add_argument("--timeout", type=float, default=120, help="引擎等待秒数（默认 120）")
+    s.add_argument("--timeout", type=_timeout, default=120, help="引擎等待秒数（默认 120）")
     s.set_defaults(func=cmd_spice)
 
     s = sub.add_parser("capture", help="打开 Multisim 运行仿真，截取电路、仪器面板和整屏")
     s.add_argument("ms14")
     s.add_argument("outdir")
     s.add_argument("--wait", type=float, default=1.5, help="画面静止多久算仿真结束（秒）")
-    s.add_argument("--timeout", type=float, default=90, help="最长等待（秒）")
+    s.add_argument("--timeout", type=_timeout, default=90, help="最长等待（秒）")
     s.add_argument("--keep-open", action="store_true", help="截完不关闭 Multisim")
     s.set_defaults(func=cmd_capture)
 
@@ -251,13 +299,19 @@ def main(argv=None):
         s.add_argument("dst")
         s.set_defaults(func=cmd_codec)
 
-    a = p.parse_args(argv)
+    args = None
     try:
+        args = p.parse_args(argv)
         from . import config                # config.json 的键名校验对所有命令生效，不能靠传递导入碰运气
-        a.func(a)
-    except (ValueError, KeyError, IndexError, OSError, RuntimeError) as exc:
-        _out({"error": f"{type(exc).__name__}: {exc}"})
-        sys.exit(1)
+        args.func(args)
+    except Exception as exc:
+        # Agent 只读 stdout；保留原 error 字符串，诊断栈只走显式开启的 stderr。
+        if args and args.debug:
+            traceback.print_exc()
+        code = _error_code(exc, args.command if args else None)
+        message = str(exc) if code == "USAGE" else f"{type(exc).__name__}: {exc}"
+        _out({"ok": False, "code": code, "error": message})
+        sys.exit(2 if code == "USAGE" else 1)
 
 
 if __name__ == "__main__":

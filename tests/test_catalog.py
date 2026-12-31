@@ -19,10 +19,12 @@ def test_build_db_index_uses_node_decoder_output(tmp_path, monkeypatch):
     rows = {"LM555CN": ["Mixed", "TIMER"], "2N3904": ["Discrete", "BJT"]}
 
     def fake_run(cmd, **kwargs):
-        assert cmd == ["node", str(catalog.PACKAGE_DIR / "dbindex.js"), "master.prd",
-                       str(tmp_path / "db_index.json"), "decoder"]
+        assert cmd[:3] == ["node", str(catalog.PACKAGE_DIR / "dbindex.js"), "master.prd"]
+        staging = Path(cmd[3])
+        assert staging.parent.parent == tmp_path and staging.name == "db_index.json"
+        assert cmd[4:] == ["decoder"]
         assert kwargs == {"capture_output": True, "text": True, "timeout": 900}
-        (tmp_path / "db_index.json").write_text(json.dumps(rows), encoding="utf-8")
+        staging.write_text(json.dumps(rows), encoding="utf-8")
         return subprocess.CompletedProcess(cmd, 0, stdout="2\n", stderr="")
 
     monkeypatch.setattr(catalog.subprocess, "run", fake_run)
@@ -161,6 +163,23 @@ def test_fetch_retries_carriers_and_returns_part_description(tmp_path, monkeypat
     assert jobs[0][0]["out"].endswith("lm555cn.ms14")
     assert jobs[0][0]["group"] == "Mixed" and jobs[0][0]["family"] == "TIMER"
     assert jobs[0][0]["name"] == "lm555cn"
+    assert len({Path(job["out"]).parent for job, _ in jobs}) == len(jobs)
+    assert all(not Path(job["ms14"]).parent.exists() for job, _ in jobs)
+
+
+def test_failed_db_index_rebuild_preserves_existing_file(tmp_path, monkeypatch):
+    lib = parts.Library(tmp_path)
+    path = tmp_path / "db_index.json"
+    path.write_text('{"X": ["G", "F"]}', encoding="utf-8")
+
+    def fail(cmd, **kwargs):
+        Path(cmd[3]).write_text("{", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 1, "", "decoder failed")
+
+    monkeypatch.setattr(catalog.subprocess, "run", fail)
+    with pytest.raises(RuntimeError, match="decoder failed"):
+        catalog.build_db_index(lib)
+    assert catalog.db_lookup(lib, "X") == ["G", "F"]
 
 
 def test_cli_parts_fetch_delegates_to_catalog(tmp_path, monkeypatch, capsys):

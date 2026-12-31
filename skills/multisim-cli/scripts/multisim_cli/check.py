@@ -5,66 +5,15 @@
 - 布局：元件互相重叠、导线穿过元件、不同网络的导线交叉、元件超出图纸。
 """
 import re
-from collections import defaultdict
 
 from . import symbol, xmlio
-from .schematic import Schematic, identity
+from .schematic import identity
+from .topology import Circuit
 
 
 def _ref_key(text: str):
     """R2 < R10、U1.2 < U1.10 的自然排序键。"""
     return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", text)]
-
-
-class Circuit(Schematic):
-    """.ms14 的只读视图：在 Schematic 索引上再加网络归属和图形连通关系。"""
-
-    def comp_name(self, comp_id):
-        it = self.comps.get(comp_id)
-        return xmlio.unasc(it[0].get("LocalName")) if it is not None else "?"
-
-    def port_label(self, port_id):
-        port = self.ports[port_id][0]
-        return f"{self.comp_name(port.get('Component'))}.{xmlio.unasc(port.get('LocalName'))}"
-
-    def electrical_nets(self) -> dict:
-        """{网络名: {元件.引脚, ...}}（接地符号不计入）。"""
-        out = {}
-        for it in self.nodes.values():
-            ports = it[0].find("Ports")
-            members = {self.port_label(p.get("CiID")) for p in (() if ports is None else ports)
-                       if p.get("CiID") in self.ports}
-            out[xmlio.unasc(it[0].get("LocalName")).lower()] = {m for m in members if not m.startswith("0.")}
-        return out
-
-    def graphic_groups(self):
-        """按导线和结点的图形连接，把元件引脚分组：[{元件.引脚, ...}, ...]。"""
-        parent = {}
-
-        def find(a):
-            parent.setdefault(a, a)
-            while parent[a] != a:
-                parent[a] = parent[parent[a]]
-                a = parent[a]
-            return a
-
-        def union(a, b):
-            parent[find(a)] = find(b)
-
-        connector_port = self.pin_connector_ports()
-        for key, it in self.items.items():
-            if it.get("Class") == "CODPinComp":
-                for link in it[0].findall("ConnectList/Item"):
-                    if link.get("ID"):
-                        union(key, link.get("ID"))
-        for w in self.wires.values():
-            if w[0].get("Connect1") and w[0].get("Connect2"):
-                union(w[0].get("Connect1"), w[0].get("Connect2"))
-        groups = defaultdict(set)
-        for conn, port_id in connector_port.items():
-            if conn and port_id in self.ports and conn in parent:
-                groups[find(conn)].add(self.port_label(port_id))
-        return list(groups.values())
 
 
 def check_file(path, expected: dict[str, set[str]] | None = None) -> dict:
@@ -74,19 +23,9 @@ def check_file(path, expected: dict[str, set[str]] | None = None) -> dict:
 def check_root(root, expected: dict[str, set[str]] | None = None) -> dict:
     """检查已经解析的电路根元素；check_file 之外再解码一次只会浪费生成后自检的时间。"""
     c = Circuit(root)
-    problems, warnings = [], []
+    problems, warnings = c.connectivity_problems(), []
     nets = c.electrical_nets()
-    port_net = {m: net for net, members in nets.items() for m in members}
-    groups = c.graphic_groups()
-    for group in groups:
-        members = {m for m in group if not m.startswith("0.")}
-        owners = {port_net.get(m) for m in members}
-        if len(owners) > 1:
-            problems.append(f"导线把不同网络连在了一起：{sorted(members)} 分属 {sorted(o or '?' for o in owners)}")
     for net, members in nets.items():
-        parts_ = [g for g in groups if g & members]
-        if net != "0" and len(parts_) > 1:
-            problems.append(f"网络 {net} 在图上断成了 {len(parts_)} 段：{[sorted(g) for g in parts_]}")
         if len(members) == 1:
             warnings.append(f"网络 {net} 只有一个连接点 {sorted(members)[0]}")
     if expected:
@@ -123,8 +62,7 @@ def check_root(root, expected: dict[str, set[str]] | None = None) -> dict:
                 warnings.append(f"{a} 与 {b} 重叠")
     segs = []
     for w in c.wires.values():
-        node = c.nodes.get(w[0].get("Node"))
-        net = xmlio.unasc(node[0].get("LocalName")).lower() if node is not None else "?"
+        net = c.node_names.get(w[0].get("Node"), "?")
         pts = [(float(p.get("X")), float(p.get("Y"))) for p in w[0].find("Points")]
         segs.extend((net, a, b) for a, b in zip(pts, pts[1:]))
     crossings = 0

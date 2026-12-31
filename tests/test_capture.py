@@ -280,6 +280,8 @@ def test_keep_open_controls_final_session(harness, monkeypatch, tmp_path, keep_o
 
 def test_low_coverage_owned_retries_at_most_once(harness, monkeypatch, tmp_path):
     harness.launch_fresh()
+    monkeypatch.setitem(capture.CONFIG, "work_dir", str(tmp_path / "work"))
+    (tmp_path / "x.ms14").write_bytes(b"original")
     monkeypatch.setattr(capture, "sweep_info", lambda p: (0.5, 0.01))
     sessions = _fake_run_once(monkeypatch, [(["第一轮警告"], 0.5), (["第二轮警告"], 0.4)])
     sim_time_calls = _spy_set_sim_time(monkeypatch)
@@ -289,6 +291,11 @@ def test_low_coverage_owned_retries_at_most_once(harness, monkeypatch, tmp_path)
     new_time = 0.5 + (0.99 - 0.5) * 0.01
     assert sim_time_calls[0][1] == pytest.approx(new_time)
     assert result["sim_time_adjusted"] == pytest.approx(new_time)
+    assert result["ms14"] == str(tmp_path / "x.ms14")
+    assert sessions[1].ms14 != sessions[0].ms14
+    assert sessions[1].ms14 == sim_time_calls[0][0]
+    assert result["working_copy"] == str(sessions[1].ms14)
+    assert sessions[1].ms14.is_file() and sessions[1].ms14.name == "x.ms14"
     assert result["warnings"][:2] == ["第一轮警告", "第二轮警告"]
     assert any("40%" in w for w in result["warnings"])
     # keep_open 只保留最终成功的会话：第一轮的重试进程即使 keep_open 也被关掉，第二轮 detach 留下
@@ -296,6 +303,27 @@ def test_low_coverage_owned_retries_at_most_once(harness, monkeypatch, tmp_path)
     assert not harness.procs[1].killed
     assert harness.taskkills == []
     assert sessions[0] is not sessions[1] and sessions[0].closed
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_retry_preserves_input_even_on_failure(harness, monkeypatch, tmp_path, failed):
+    import xml.etree.ElementTree as ET
+
+    harness.launch_fresh()
+    monkeypatch.setitem(capture.CONFIG, "work_dir", str(tmp_path / "work"))
+    source = tmp_path / "x.ms14"
+    capture.xmlio.save(ET.Element("CIITDiagram", SimState="DEFAULT_INST_SETTINGS TSTOP:double{0.5}"), source)
+    original = source.read_bytes()
+    monkeypatch.setattr(capture, "sweep_info", lambda p: (0.5, 0.01))
+    sessions = _fake_run_once(monkeypatch, [([], 0.5), RuntimeError("重试失败") if failed else ([], 1)])
+    if failed:
+        with pytest.raises(RuntimeError, match="重试失败"):
+            capture.capture(source, tmp_path / "out")
+    else:
+        result = capture.capture(source, tmp_path / "out")
+        assert result["ms14"] == str(source) and "working_copy" not in result
+    assert source.read_bytes() == original
+    assert not sessions[1].ms14.parent.exists()
 
 
 def test_low_coverage_reused_never_retries(harness, monkeypatch, tmp_path):

@@ -386,6 +386,176 @@ def test_graphic_groups_missing_wire_endpoints_do_not_merge_nets():
 
 # ---------- wire_paths ----------
 
+def _network(*nodes):
+    """(网络名, [(位号, 符号类或 None 表示隐藏), ...])；端口和图形 ID 各自唯一。"""
+    root = root_of(diagram())
+    index = 0
+    for i, (name, refs) in enumerate(nodes):
+        n = node(f"n{i}", xmlio.asc(name))
+        ports = ET.SubElement(n[0], "Ports")
+        root.append(n)
+        for ref, cls in refs:
+            pid, cid = f"p{index}", f"c{index}"
+            root.append(comp(cid, xmlio.asc(ref)))
+            root.append(item("CiPort", "CiPort", {"LocalName": "&ASC1", "Component": cid}, CiID=pid))
+            ET.SubElement(ports, "Item", CiID=pid)
+            if cls:
+                root.append(symbol(f"s{index}", cid, cls=cls, pins=[(f"k{index}", pid)]))
+            index += 1
+    return root
+
+
+def test_same_name_nodes_share_ports_and_do_not_mask_disconnections():
+    cls = "CIITSymbolComp"
+    root = _network(("Out", [("R1", cls), ("R2", cls)]), ("OUT", [("R3", cls), ("U1", None)]))
+    root.append(wire("w1", "n0", [(0, 0), (9, 0)], "k0", "k1"))
+    report = check.check_root(root)
+    assert report["nets"]["out"] == ["R1.1", "R2.1", "R3.1", "U1.1"]
+    assert not report["ok"] and any("R3.1" in p for p in report["problems"])
+    root.append(wire("w2", "n1", [(9, 0), (18, 0)], "k1", "k2"))
+    assert check.check_root(root)["ok"]
+
+
+def test_a_missing_connector_is_not_a_hidden_pin():
+    cls = "CIITSymbolComp"
+    root = _network(("out", [("R1", cls), ("R2", cls)]))
+    root.append(wire("w", "n0", [], "k0", "k1"))
+    root.find("./Item[@ID='s1']//CIITPinSymbolComp/Objects").clear()
+    report = check.check_root(root)
+    assert not report["ok"] and any("R2.1" in p for p in report["problems"])
+
+
+def test_no_wires_is_not_a_valid_connected_net_even_if_external_pins_remain():
+    cls = "CIITSymbolComp"
+    root = _network(("out", [("R1", cls), ("R2", cls)]))
+    for i in range(2):
+        root.append(pincomp(f"e{i}", 9 * i, 0, [("CIITPinConnectorComp", f"k{i}")]))
+    report = check.check_root(root, {"out": {"R1.1", "R2.1"}})
+    assert not report["ok"]
+    root.remove(root[-1])
+    root.remove(root[-1])
+    assert not check.check_root(root)["ok"]
+
+
+def test_same_label_bridges_islands_but_same_net_name_alone_does_not():
+    cls = "CIITSymbolComp"
+    for end, expected in [("CVirtualConnector", True), (cls, False)]:
+        root = _network(("vcc", [("V1", cls), ("VCC", end)]), ("vcc", [("U1", cls), ("VCC", end)]))
+        root.extend([wire("a", "n0", [], "k0", "k1"), wire("b", "n1", [], "k2", "k3")])
+        assert check.check_root(root)["ok"] is expected
+
+
+def test_supply_symbols_bridge_only_their_own_rail():
+    cls = "CIITSymbolComp"
+    root = _network(("VCC", [("R1", cls), ("VCC", cls), ("R2", cls), ("VCC", cls), ("VCC", cls)]))
+    for pid in ("p1", "p3", "p4"):
+        root.find(f"./Item[@CiID='{pid}']/CiPort").set("LocalName", "&ASCVCC")
+    root.extend([wire("a", "n0", [], "k0", "k1"), wire("b", "n0", [], "k2", "k3")])
+    assert check.check_root(root)["ok"]
+    root.remove(root[-1])
+    assert not check.check_root(root)["ok"]
+
+
+def test_explicit_virtual_net_overrides_stale_local_names_across_physical_nodes():
+    cls, label = "CIITSymbolComp", "CVirtualConnector"
+    root = _network(("s2", [("s5", label), ("U1", cls)]), ("s2", [("s2", label)]),
+                    ("s2", [("U2", cls)]), ("vt", [("s5", label), ("U3", cls)]))
+    for index, net in [(0, "s5"), (2, "s2"), (4, "s5")]:
+        pin = root.find(f"./Item[@ID='s{index}']//CIITPinSymbolComp")
+        info = ET.SubElement(ET.SubElement(pin, "ElectricalObject"), "ModifierInfo")
+        elem = ET.SubElement(info, "Element", NetModifier="&ASCNI_EWB_NET_VIRTUAL")
+        ET.SubElement(elem, "Item", Value=xmlio.asc(net))
+    for i, (a, b, text) in enumerate([("k0", "k1", "a"), ("k2", "j", "b"),
+                                       ("j", "k3", "b"), ("k4", "k5", "c")]):
+        w = wire(f"w{i}", f"n{i}", [(0, 0), (9, 0)], a, b)
+        w[0].set("NodeText", text)
+        root.append(w)
+    report = check.check_root(root)
+    assert report["ok"], report["problems"]
+    assert report["nets"] == {"s2": ["U2.1", "s2.1"], "s5": ["U1.1", "U3.1", "s5.1"]}
+    assert {net: len(paths) for net, paths in Schematic(root).wire_paths().items()} == {"s2": 2, "s5": 2}
+
+
+def test_empty_name_uses_explicit_wire_name_for_checks_and_probes():
+    cls = "CIITSymbolComp"
+    root = _network(("EMPTY_NAME", [("U1", cls), ("U2", cls)]), ("EMPTY_NAME", [("U3", cls), ("U4", cls)]))
+    for index, name in enumerate(("Q1", "Q2")):
+        w = wire(f"w{index}", f"n{index}", [(0, 0), (2, 2)], f"k{index*2}", f"k{index*2+1}")
+        info = ET.SubElement(ET.SubElement(w[0], "ElectricalObject"), "ModifierInfo")
+        elem = ET.SubElement(info, "Element", NetModifier="&ASCNI_EWB_NET_NAME")
+        ET.SubElement(elem, "Item", Value=xmlio.asc(name))
+        root.append(w)
+    report = check.check_root(root)
+    assert report["ok"] and set(report["nets"]) == {"q1", "q2"}
+    assert Schematic(root).wire_paths().keys() == report["nets"].keys()
+
+
+def test_renamed_supply_has_the_same_rail_semantics():
+    cls = "CIITSymbolComp"
+    root = _network(("24V", [("24V", cls), ("R1", cls), ("24V", cls), ("R2", cls)]))
+    for index in (0, 2):
+        root.find(f"./Item[@CiID='p{index}']/CiPort").set("LocalName", "&ASCVCC")
+        root.append(comp(f"c{index}", "&ASC24V", colls=[["&ASCPOWER_SOURCES", "&ASCVCC"]]))
+    root.extend([wire("a", "n0", [], "k0", "k1"), wire("b", "n0", [], "k2", "k3")])
+    assert check.check_root(root)["ok"]
+
+
+def test_bus_entries_bridge_only_matching_lines():
+    cls = "CIITSymbolComp"
+    root = _network(("data", [("U1", cls), ("U2", cls)]))
+    for index in range(2):
+        entry = item("CIITBusEntry", "CIITBusEntry", ID=f"b{index}")
+        ET.SubElement(ET.SubElement(entry[0], "Objects"), "Item", Class="CIITPinConnectorComp", ID=f"e{index}")
+        info = ET.SubElement(ET.SubElement(entry[0], "ElectricalObject"), "ModifierInfo")
+        line = ET.SubElement(ET.SubElement(info, "Element"), "Item", Value="&ASCData")
+        root.extend([entry, wire(f"w{index}", "n0", [], f"k{index}", f"e{index}")])
+    assert check.check_root(root)["ok"]
+    line.set("Value", "&ASCClock")
+    assert not check.check_root(root)["ok"]
+
+
+def test_different_subcircuits_do_not_share_local_net_names():
+    cls = "CIITSymbolComp"
+    root = _network(("out", [("R1", cls), ("R2", cls)]), ("out", [("C1", cls), ("C2", cls)]))
+    root.find("./Item[@CiID='n0']/CiNode").set("Circuit", "cir1")
+    root.find("./Item[@CiID='n1']/CiNode").set("Circuit", "cir2")
+    root.extend([wire("a", "n0", [], "k0", "k1"), wire("b", "n1", [], "k2", "k3")])
+    report = check.check_root(root)
+    assert report["ok"] and report["nets"]["out"] == ["R1.1", "R2.1"]
+    assert ["C1.1", "C2.1"] in report["nets"].values()
+
+
+def test_mapped_bus_line_disambiguates_an_autonamed_node():
+    cls = "CIITSymbolComp"
+    root = _network(("9", [("U1", cls), ("U2", cls)]), ("9", [("U3", cls)]), ("bus_d", [("U4", cls)]))
+    root.append(wire("a", "n0", [], "k0", "k1"))
+    bus = item("CIITBusCompV8", "CIITBusCompV8", ID="bus")
+    mapping = ET.SubElement(bus[0], "MapBusLine2NetName")
+    ET.SubElement(ET.SubElement(mapping, "Element", Key="&ASCD"), "Item", Value="&ASCBus_D")
+    root.append(bus)
+    for i in (1, 2):
+        entry = item("CIITBusEntry", "CIITBusEntry", ID=f"bus{i}")
+        pin = item("CIITPinConnectorComp", "CIITPinConnectorComp", ID=f"pin{i}")
+        ET.SubElement(ET.SubElement(pin[0], "ConnectList"), "Item", ID=f"e{i}", Class="CODPinComp")
+        ET.SubElement(entry[0], "Objects").append(pin)
+        info = ET.SubElement(ET.SubElement(entry[0], "ElectricalObject"), "ModifierInfo")
+        ET.SubElement(ET.SubElement(info, "Element"), "Item", Value="&ASCD")
+        root.extend([entry, pincomp(f"e{i}", 0, 0, [("CIITPinConnectorComp", f"pin{i}")]),
+                     wire(f"w{i}", f"n{i}", [], f"k{i+1}", f"e{i}")])
+    report = check.check_root(root)
+    assert report["ok"] and report["nets"] == {"9": ["U1.1", "U2.1"], "bus_d": ["U3.1", "U4.1"]}
+
+
+def test_ground_islands_can_be_separate_but_must_not_short_signal():
+    cls = "CIITSymbolComp"
+    root = _network(("0", [("R1", cls), ("0", cls), ("R2", cls), ("0", cls)]),
+                    ("out", [("R3", cls)]))
+    root.extend([wire("a", "n0", [], "k0", "k1"), wire("b", "n0", [], "k2", "k3")])
+    assert check.check_root(root)["ok"]
+    root.append(wire("bad", "n1", [], "k1", "k4"))
+    assert not check.check_root(root)["ok"]
+
+
 def test_wire_paths_basic_and_lowercase():
     n = node("n1", "&ASCVout")
     w = wire("w1", "n1", [(0, 0), (9, 0), (9, 18)])

@@ -2,8 +2,8 @@
 
 Multisim 14 的 COM 服务只能被 32 位进程调用，所以每个任务都起一个 32 位 Python 子进程执行：
 连接（自动启动一个隐藏的 Multisim 实例，约 3 秒）→ 干活 → 断开（实例随之退出）。
-个别接口会让进程直接崩溃（ReportNetlist、不兼容的 ReplaceComponent），崩溃时清理残留实例，
-不影响下一次调用。用法：com.call({"op": "image", "ms14": ..., "out": ...})。
+个别接口会让进程直接崩溃（ReportNetlist、不兼容的 ReplaceComponent）。无法证明进程归属时，
+宁可报告可能的残留，也不能误关用户窗口。用法：com.call({"op": "image", "ms14": ..., "out": ...})。
 执行端按文件路径运行，不能 import 本包的其他模块。
 """
 import json
@@ -20,45 +20,32 @@ class ComError(RuntimeError):
     pass
 
 
-def _multisim_pids() -> set:
-    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq multisim.exe", "/FO", "CSV", "/NH"],
-                         capture_output=True, text=True, errors="ignore").stdout
-    return {line.split('","')[1] for line in out.splitlines() if line.startswith('"multisim.exe"')}
-
-
 def call(job: dict, timeout: float = 300) -> dict:
     from .config import CONFIG
     python32 = CONFIG["python32"]
     if not os.path.isfile(python32):
         raise ComError(f"没有找到 32 位 Python（{python32}），COM 功能不可用；运行 `doctor` 查看安装步骤")
-    before = _multisim_pids()
+    failure = f"Multisim COM 任务 {job.get('op')} 失败"
+    orphan = "若有残留 Multisim 实例，请确认归属后手动关闭"
     try:
         # 按文件路径运行本模块的执行端（它只用标准库和 pywin32）；-I 隔离模式不把调用方的 PYTHONPATH、
         # 用户 site-packages 和脚本目录带进 32 位解释器
         proc = subprocess.run([python32, "-I", "-X", "utf8", __file__],
                               input=json.dumps(job), capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc = None
-    lines = proc.stdout.strip().splitlines() if proc else []
-    result = None
-    if lines:
-        try:
-            result = json.loads(lines[-1])
-        except json.JSONDecodeError:
-            pass
-    if not isinstance(result, dict) or result.get("error"):
-        # 进程异常退出时它启动的 Multisim 不会自己关
-        for pid in _multisim_pids() - before:
-            subprocess.run(["taskkill", "/PID", pid, "/F"], capture_output=True)
+    except subprocess.TimeoutExpired as exc:
+        # run 在超时时已终止它创建的解释器。COM 服务器不一定是其子进程。
+        raise ComError(f"{failure}（{timeout:g} 秒超时）；{orphan}") from exc
+    if proc.returncode:
+        detail = (proc.stderr or "").strip()[-400:]
+        raise ComError(f"{failure}（进程退出码 {proc.returncode}，{detail}）；{orphan}")
+    try:
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
         if not isinstance(result, dict):
-            if proc is None:
-                detail = "超时"
-            elif result is None:
-                detail = f"进程退出码 {proc.returncode}，{(proc.stderr or '').strip()[-400:]}"
-            else:
-                detail = f"输出无法解析：{str(result)[:200]}"
-            raise ComError(f"Multisim COM 任务 {job.get('op')} 失败（{detail}）")
+            raise ValueError("不是 JSON 对象")
+    except (IndexError, ValueError) as exc:
+        raise ComError(f"{failure}（输出无法解析）；{orphan}") from exc
+    if result.get("error"):
         raise ComError(result["error"])
     return result
 
@@ -81,9 +68,10 @@ def _connect():
         app = client.gencache.EnsureDispatch(PROG_ID)
     except Exception:
         app = client.dynamic.Dispatch(PROG_ID)
-    if not app.IsConnected:
+    owned = not app.IsConnected
+    if owned:
         app.Connect()
-    return app
+    return app, owned
 
 
 def _open(app, path):
@@ -109,9 +97,9 @@ def _clean(text):
 
 def _collect(circuit, names, timeout):
     import pythoncom
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     pending = list(names)
-    while pending and time.time() < deadline:
+    while pending and time.monotonic() < deadline:
         pending = [n for n in pending if not circuit.OutputReady(n)]
         if pending:
             time.sleep(0.05)
@@ -170,8 +158,11 @@ def _spice(app, job):
     c = app.NewFile()
     log = os.path.join(work, "run.log")
     c.DoCommandLine(os.path.join(work, "run.txt"), log)
-    deadline = time.time() + float(job.get("timeout", 120))
-    while c.SimulationState and time.time() < deadline:
+    deadline = time.monotonic() + float(job.get("timeout", 120))
+    while c.SimulationState:
+        if time.monotonic() >= deadline:
+            c.StopSimulation()
+            raise TimeoutError("SPICE 仿真超时，未读取可能不完整的结果")
         time.sleep(0.2)
     text = Path(log).read_text(encoding="utf-8", errors="replace") if os.path.exists(log) else ""
     return {"raw": raw if os.path.exists(raw) else None, "log": text, "last_error": _clean(c.LastErrorMessage)}
@@ -188,7 +179,7 @@ def _replace(app, job):
 
 
 def _run(job):
-    app = _connect()
+    app, owned = _connect()
     try:
         op = job["op"]
         if op == "blank":
@@ -210,10 +201,11 @@ def _run(job):
             return _replace(app, job)
         raise ValueError(f"未知任务 {op}")
     finally:
-        try:
-            app.Disconnect()
-        except Exception:
-            pass
+        if owned:
+            try:
+                app.Disconnect()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

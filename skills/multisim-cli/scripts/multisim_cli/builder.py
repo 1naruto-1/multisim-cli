@@ -489,11 +489,29 @@ def _footprint(lib: Library, key: str) -> _Footprint:
     return _Footprint(box[2] - box[0], box[3] - box[1], px - (box[0] + box[2]) / 2, py - (box[1] + box[3]) / 2)
 
 
-def build(spec: dict, lib: Library | None = None) -> dict:
-    lib = lib or Library()
+def _validate_spec(spec):
+    if not isinstance(spec, dict):
+        raise ValueError("spec 顶层必须是 JSON 对象")
     for key in ("output", "netlist"):
         if key not in spec:
             raise ValueError(f"spec 缺少 {key!r} 字段（写法见 references/spec.md）")
+    if not isinstance(spec["output"], (str, Path)) or not str(spec["output"]).strip():
+        raise ValueError("output 必须是非空的 .ms14 文件路径")
+    if not isinstance(spec["netlist"], str) or not spec["netlist"].strip():
+        raise ValueError("netlist 必须是非空字符串")
+    for key in ("layout", "instruments", "models", "colors"):
+        if key in spec and not isinstance(spec[key], dict):
+            raise ValueError(f"{key} 必须是对象")
+    for ref, settings in spec.get("instruments", {}).items():
+        if not isinstance(settings, dict):
+            raise ValueError(f"instruments.{ref} 必须是对象")
+    if any(not isinstance(model, str) for model in spec.get("models", {}).values()):
+        raise ValueError("models 的模型卡必须是字符串")
+
+
+def build(spec: dict, lib: Library | None = None) -> dict:
+    _validate_spec(spec)
+    lib = lib or Library()
     out = Path(spec["output"]).resolve()
     if not re.fullmatch(r"[A-Za-z0-9_\-]+", out.stem) or out.suffix.lower() != ".ms14":
         raise ValueError("output 必须是 .ms14，文件名只能含英文、数字、下划线、短横线")
